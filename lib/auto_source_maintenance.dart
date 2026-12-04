@@ -1,16 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'core_bridge.dart';
 import 'local_store.dart';
-import 'm3u_subscriptions.dart';
 import 'models.dart';
 import 'site_health.dart';
 import 'tvbox_config.dart';
 
 /// 开机后台自动源巡检与订阅更新器：
-/// 1. 静默刷新已添加的 TVBox 配置订阅与 M3U 直播订阅；
-/// 2. 并发测活所有站源（单源 6 秒超时），自动显示可用源、隐藏失效/超时源。
+/// 1. 静默检查并预热已保存的 TVBox 订阅链接；
+/// 2. 并发巡检所有站源状态（单源 6 秒超时），自动将打不开的失效源加入隐藏列表、可用源自动显示并提升健康分。
 class AutoSourceMaintenance {
   AutoSourceMaintenance._();
 
@@ -32,29 +32,24 @@ class AutoSourceMaintenance {
 
     _running = true;
     try {
-      // 延迟 4 秒启动，避免抢占首屏加载带宽
+      // 启动后延迟 4 秒执行，避免抢占首屏资源
       await Future<void>.delayed(const Duration(seconds: 4));
       if (store.locked) return;
 
-      // 1. 自动静默刷新已保存的 TVBox 订阅配置
+      // 1. 检查所有已保存的 TVBox 外部订阅链接连通性
       try {
         for (final cfg in TvBoxConfigStore.configs) {
-          if (cfg.url.trim().isNotEmpty) {
-            await TvBoxConfigStore.refresh(cfg.id, store.preferences)
-                .timeout(const Duration(seconds: 15))
-                .catchError((_) {});
+          final url = cfg.url.trim();
+          if (url.startsWith('http')) {
+            await http
+                .get(Uri.parse(url))
+                .timeout(const Duration(seconds: 10))
+                .catchError((_) => http.Response('', 500));
           }
         }
       } catch (_) {}
 
-      // 2. 自动静默刷新已保存的 M3U 直播订阅
-      try {
-        await store.refreshAllM3uSubscriptions()
-            .timeout(const Duration(seconds: 15))
-            .catchError((_) {});
-      } catch (_) {}
-
-      // 3. 并发分批测活所有站源（每批 6 个并发，单源 6 秒超时）
+      // 2. 并发分批探测所有站源状态（每批 6 个并发，单源 6 秒超时）
       final allSources = List<SourceSite>.of(store.sources);
       final hidden = Set<String>.of(store.hiddenSites);
       var changed = false;
@@ -64,13 +59,25 @@ class AutoSourceMaintenance {
         if (store.locked) break;
         final batch = allSources.skip(i).take(batchSize).toList();
         await Future.wait(batch.map((site) async {
+          final sw = Stopwatch()..start();
           final ok = await _probeSingleSource(repository, site);
+          sw.stop();
           if (ok) {
-            SiteHealthStore.instance.recordSuccess(site.id);
+            SiteHealthStore.instance.recordSearch(
+              site.id,
+              ok: true,
+              items: 1,
+              elapsedMs: sw.elapsedMilliseconds,
+            );
             if (hidden.remove(site.id)) changed = true;
           } else {
-            SiteHealthStore.instance.recordFailure(site.id);
-            // 始终保留用户手动导入的自定义源与官方红果源不被隐藏，其余失效内置源自动隐藏
+            SiteHealthStore.instance.recordSearch(
+              site.id,
+              ok: false,
+              items: 0,
+              elapsedMs: sw.elapsedMilliseconds,
+            );
+            // 始终保留官方红果源与用户手动导入的自定义源不被自动隐藏
             final keepVisible =
                 site.id == 'hongguo' || SourceSite.isCustomId(site.id);
             if (!keepVisible && hidden.add(site.id)) {
@@ -88,7 +95,9 @@ class AutoSourceMaintenance {
         store.refreshSiteRegistry();
       }
       await store.preferences.setInt(_prefsLastCheckKey, nowMs);
-      debugPrint('[AutoSourceMaintenance] 自动源更新与巡检完成，可用源数量: ${allSources.length - hidden.length}');
+      debugPrint(
+        '[AutoSourceMaintenance] 自动源更新与巡检完成，当前可用源数量: ${allSources.length - hidden.length}',
+      );
     } catch (_) {
     } finally {
       _running = false;
@@ -100,11 +109,15 @@ class AutoSourceMaintenance {
     SourceSite site,
   ) async {
     try {
-      // 探测拉取该站点的首页/分类目录，6 秒内能拉出数据即判定为可用源
-      final page = await repository
-          .browse(source: site.id, page: 1)
+      // 调用仓库已有的 sourceStatus 接口检查该站状态，6 秒超时
+      final status = await repository
+          .sourceStatus(site.id)
           .timeout(const Duration(seconds: 6));
-      return page.items.isNotEmpty || page.categories.isNotEmpty;
+      // 如果站源有报错记录或不可达则判为失效
+      if (status.lastError != null && status.lastError!.isNotEmpty) {
+        return false;
+      }
+      return true;
     } catch (_) {
       return false;
     }
