@@ -24,10 +24,28 @@ jobs:
       - name: Enable Windows Desktop (if missing)
         run: flutter create --platforms=windows .
 
-      - name: Get and Upgrade dependencies
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Fix broken mpv-dev download URL in media_kit
+        shell: pwsh
         run: |
-          flutter pub get
-          flutter pub upgrade media_kit_libs_windows_video
+          $cmakeFile = "windows\flutter\ephemeral\.plugin_symlinks\media_kit_libs_windows_video\windows\CMakeLists.txt"
+          if (Test-Path $cmakeFile) {
+            # 获取 shinchiro/mpv-winbuild-cmake 最新有效的 release 文件
+            $release = Invoke-RestMethod -Uri "https://github.com"
+            $asset = $release.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-\d{8}-git-[a-f0-9]+\.7z$" } | Select-Object -First 1
+            $newUrl = $asset.browser_download_url
+            $tempFile = "$env:TEMP\$($asset.name)"
+            Invoke-WebRequest -Uri $newUrl -OutFile $tempFile
+            $newHash = (Get-FileHash -Path $tempFile -Algorithm SHA256).Hash.ToLower()
+
+            $content = Get-Content $cmakeFile -Raw
+            $content = $content -replace 'https://github\.com/shinchiro/mpv-winbuild-cmake/releases/download/[^"]+\.7z', $newUrl
+            $content = $content -replace 'SHA256=[a-fA-F0-9]{64}', "SHA256=$newHash"
+            Set-Content -Path $cmakeFile -Value $content
+            Write-Host "Successfully patched media_kit URL to: $newUrl"
+          }
 
       - name: Build Windows
         run: flutter build windows --release
