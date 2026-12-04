@@ -12,6 +12,7 @@ import 'core_bridge.dart';
 import 'web_fetch_host.dart';
 import 'actress/actress_mytv_bind.dart';
 import 'app_update.dart';
+import 'auto_source_maintenance.dart';
 import 'app_layout.dart';
 import 'app_orientation.dart';
 import 'app_theme.dart';
@@ -213,6 +214,7 @@ class _AppBootstrapState extends State<AppBootstrap>
       if (created != null) {
         unawaited(created.migrateLegacyThemeSettings());
         unawaited(created.repairImportedJsonListNames());
+        unawaited(AutoSourceMaintenance.runAtStartup(store: created, repository: repository));
       }
     } catch (failure) {
       if (mounted) {
