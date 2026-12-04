@@ -69,7 +69,12 @@ class PyBridge {
   static Future<bool> _startWinDaemon() async {
     final pyExe = _findWinPy(), hostDir = _findWinHost();
     if (pyExe == null || hostDir == null) return false;
-    const code = 'import sys,json,traceback;sys.path.insert(0,sys.argv[1]);import py_spider_host\n'
+    // 将爬虫的 print 重定向到 stderr，专留 _rpc_out 输出纯净 JSON，彻底防止管道污染与死锁
+    const code = 'import sys,json,traceback\n'
+        '_rpc_out=sys.stdout\n'
+        'sys.stdout=sys.stderr\n'
+        'sys.path.insert(0,sys.argv[1])\n'
+        'import py_spider_host\n'
         'for l in sys.stdin:\n'
         ' l=l.strip()\n'
         ' if not l:continue\n'
@@ -83,10 +88,12 @@ class PyBridge {
         '  else:r=json.dumps({"ok":False,"error":"unknown"})\n'
         '  o={"id":i,"ok":True,"result":str(r)}\n'
         ' except Exception as e:o={"id":i,"ok":False,"error":f"{e}\\n{traceback.format_exc()}"}\n'
-        ' sys.stdout.write(json.dumps(o,ensure_ascii=False)+"\\n");sys.stdout.flush()\n';
+        ' _rpc_out.write(json.dumps(o,ensure_ascii=False)+"\\n");_rpc_out.flush()\n';
     try {
       final p = await Process.start(pyExe, ['-u', '-c', code, hostDir], environment: {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'});
       _winProc = p;
+      // 持续排空 stderr 防止 Windows 4KB 管道缓冲区满导致 Python 进程挂起死锁
+      unawaited(p.stderr.drain<void>());
       p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
         try {
           final msg = jsonDecode(line) as Map<String, dynamic>;
@@ -108,6 +115,7 @@ class PyBridge {
       final c = Completer<String>();
       _winPending[id] = c;
       _winProc!.stdin.writeln(jsonEncode({'id': id, 'method': m, 'args': a ?? const {}}));
+      await _winProc!.stdin.flush();
       return c.future;
     }
     return _channel.invokeMethod<String>(m, a);
