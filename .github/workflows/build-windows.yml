@@ -14,6 +14,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.21'
+          cache: false
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -23,8 +24,10 @@ jobs:
       - name: Enable Windows Desktop (if missing)
         run: flutter create --platforms=windows .
 
-      - name: Get dependencies
-        run: flutter pub get
+      - name: Get and Upgrade dependencies
+        run: |
+          flutter pub get
+          flutter pub upgrade media_kit_libs_windows_video
 
       - name: Build Windows
         run: flutter build windows --release
