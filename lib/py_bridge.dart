@@ -71,7 +71,6 @@ class PyBridge {
   static Duration? _testTimeout;
   static DateTime Function()? _testClock;
 
-  // --- Windows 常驻 Python 守护进程状态 ---
   static Process? _winProc;
   static int _winReqId = 0;
   static final Map<int, Completer<String>> _winPending = {};
@@ -329,3 +328,4 @@ for line in sys.stdin:
     final status = await PyBridge.status();
     if (!status.available) return null;
     try {
+      final raw = await _invokeBridge('validate', {'source': source})
