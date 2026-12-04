@@ -29,13 +29,27 @@ jobs:
 
       - name: Fix broken mpv-dev download URL in media_kit
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $cmakeFile = "windows\flutter\ephemeral\.plugin_symlinks\media_kit_libs_windows_video\windows\CMakeLists.txt"
           if (Test-Path $cmakeFile) {
-            # 获取 shinchiro/mpv-winbuild-cmake 最新有效的 release 文件
-            $release = Invoke-RestMethod -Uri "https://github.com"
-            $asset = $release.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-\d{8}-git-[a-f0-9]+\.7z$" } | Select-Object -First 1
+            $headers = @{
+              "Authorization" = "Bearer $env:GH_TOKEN"
+              "User-Agent"    = "GitHub-Actions"
+            }
+            $releases = Invoke-RestMethod -Uri "https://github.com" -Headers $headers
+            $asset = $null
+            foreach ($rel in $releases) {
+              $asset = $rel.assets | Where-Object { $_.name -like "mpv-dev-x86_64-*.7z" -and $_.name -notlike "*-v3-*" } | Select-Object -First 1
+              if ($asset) { break }
+            }
+            if (-not $asset) {
+              throw "Could not find mpv-dev-x86_64 asset in recent releases"
+            }
+
             $newUrl = $asset.browser_download_url
+            Write-Host "Found valid asset URL: $newUrl"
             $tempFile = "$env:TEMP\$($asset.name)"
             Invoke-WebRequest -Uri $newUrl -OutFile $tempFile
             $newHash = (Get-FileHash -Path $tempFile -Algorithm SHA256).Hash.ToLower()
@@ -44,7 +58,7 @@ jobs:
             $content = $content -replace 'https://github\.com/shinchiro/mpv-winbuild-cmake/releases/download/[^"]+\.7z', $newUrl
             $content = $content -replace 'SHA256=[a-fA-F0-9]{64}', "SHA256=$newHash"
             Set-Content -Path $cmakeFile -Value $content
-            Write-Host "Successfully patched media_kit URL to: $newUrl"
+            Write-Host "Successfully patched media_kit URL and SHA256!"
           }
 
       - name: Build Windows
