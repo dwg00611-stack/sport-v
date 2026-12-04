@@ -69,7 +69,6 @@ class PyBridge {
   static Future<bool> _startWinDaemon() async {
     final pyExe = _findWinPy(), hostDir = _findWinHost();
     if (pyExe == null || hostDir == null) return false;
-    // 将爬虫的 print 重定向到 stderr，专留 _rpc_out 输出纯净 JSON，彻底防止管道污染与死锁
     const code = 'import sys,json,traceback\n'
         '_rpc_out=sys.stdout\n'
         'sys.stdout=sys.stderr\n'
@@ -92,7 +91,6 @@ class PyBridge {
     try {
       final p = await Process.start(pyExe, ['-u', '-c', code, hostDir], environment: {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'});
       _winProc = p;
-      // 持续排空 stderr 防止 Windows 4KB 管道缓冲区满导致 Python 进程挂起死锁
       unawaited(p.stderr.drain<void>());
       p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
         try {
@@ -115,7 +113,6 @@ class PyBridge {
       final c = Completer<String>();
       _winPending[id] = c;
       _winProc!.stdin.writeln(jsonEncode({'id': id, 'method': m, 'args': a ?? const {}}));
-      await _winProc!.stdin.flush();
       return c.future;
     }
     return _channel.invokeMethod<String>(m, a);
