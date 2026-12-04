@@ -29,25 +29,12 @@ jobs:
 
       - name: Fix broken mpv-dev download URL in media_kit
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $cmakeFile = "windows\flutter\ephemeral\.plugin_symlinks\media_kit_libs_windows_video\windows\CMakeLists.txt"
           if (Test-Path $cmakeFile) {
-            # 使用 SourceForge 官方永久镜像直链（避免 GitHub Release 定期清理旧包导致 404）
-            $newUrl = "https://sourceforge.net"
-            $tempFile = "$env:TEMP\mpv-dev.7z"
-            
-            Write-Host "Downloading mpv-dev from SourceForge mirror..."
-            Invoke-WebRequest -Uri $newUrl -OutFile $tempFile -UserAgent "Mozilla/5.0"
-            $newHash = (Get-FileHash -Path $tempFile -Algorithm SHA256).Hash.ToLower()
-            Write-Host "Downloaded! SHA256: $newHash"
-
-            $content = Get-Content $cmakeFile -Raw
-            $content = $content -replace 'https://github\.com/shinchiro/mpv-winbuild-cmake/releases/download/[^"]+\.7z', $newUrl
-            $content = $content -replace 'SHA256=[a-fA-F0-9]{64}', "SHA256=$newHash"
-            Set-Content -Path $cmakeFile -Value $content
-            Write-Host "Successfully patched CMakeLists.txt!"
+            Write-Host "Fetching official latest media_kit CMakeLists.txt..."
+            curl.exe -fsSL "https://githubusercontent.com" -o $cmakeFile
+            Write-Host "Successfully updated CMakeLists.txt from official media-kit repo!"
           }
 
       - name: Build Windows
