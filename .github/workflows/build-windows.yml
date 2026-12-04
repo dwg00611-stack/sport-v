@@ -24,11 +24,32 @@ jobs:
       - name: Enable Windows Desktop (if missing)
         run: flutter create --platforms=windows .
 
+      - name: Build Go Core (moyi_core.dll)
+        shell: pwsh
+        run: |
+          $gomod = Get-ChildItem -Recurse -Filter "go.mod" | Select-Object -First 1
+          if ($gomod) {
+            Write-Host "Found go.mod in $($gomod.DirectoryName), building moyi_core.dll..."
+            Push-Location $gomod.DirectoryName
+            $env:CGO_ENABLED = "1"
+            $env:GOOS = "windows"
+            $env:GOARCH = "amd64"
+            go build -buildmode=c-shared -o "$env:GITHUB_WORKSPACE\windows\runner\moyi_core.dll" .
+            Pop-Location
+          } else {
+            Write-Host "No go.mod found, searching .go files..."
+            go build -buildmode=c-shared -o "windows\runner\moyi_core.dll" ./native
+          }
+          if (Test-Path "windows\runner\moyi_core.dll") {
+            Write-Host "Successfully built moyi_core.dll!"
+          } else {
+            throw "Failed to generate moyi_core.dll"
+          }
+
       - name: Use official media_kit_libs_windows_video
         shell: pwsh
         run: |
           $pubspec = Get-Content "pubspec.yaml" -Raw
-          # 移除本地魔改的 media_kit_libs_windows_video 路径覆盖，改用 pub.dev 官方最新版
           $pubspec = $pubspec -replace '(?ms)media_kit_libs_windows_video:\s*\r?\n\s+path:[^\r\n]+', 'media_kit_libs_windows_video: any'
           Set-Content -Path "pubspec.yaml" -Value $pubspec
 
@@ -36,7 +57,7 @@ jobs:
         run: flutter pub get
 
       - name: Build Windows
-        run: flutter build windows --release --verbose
+        run: flutter build windows --release
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
