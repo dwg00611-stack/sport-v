@@ -29,16 +29,16 @@ jobs:
         run: |
           $gomod = Get-ChildItem -Recurse -Filter "go.mod" | Select-Object -First 1
           if ($gomod) {
-            Write-Host "Found go.mod in $($gomod.DirectoryName), building moyi_core.dll..."
             Push-Location $gomod.DirectoryName
+            # 自动寻找包含 package main 或实际 .go 源码的子目录
+            $goFile = Get-ChildItem -Recurse -Filter "*.go" | Where-Object { $_.Name -notlike "*_test.go" } | Select-Object -First 1
+            $targetDir = if ($goFile) { $goFile.DirectoryName } else { "." }
+            Write-Host "Building Go Core from: $targetDir"
             $env:CGO_ENABLED = "1"
             $env:GOOS = "windows"
             $env:GOARCH = "amd64"
-            go build -buildmode=c-shared -o "$env:GITHUB_WORKSPACE\windows\runner\moyi_core.dll" .
+            go build -buildmode=c-shared -o "$env:GITHUB_WORKSPACE\windows\runner\moyi_core.dll" $targetDir
             Pop-Location
-          } else {
-            Write-Host "No go.mod found, searching .go files..."
-            go build -buildmode=c-shared -o "windows\runner\moyi_core.dll" ./native
           }
           if (Test-Path "windows\runner\moyi_core.dll") {
             Write-Host "Successfully built moyi_core.dll!"
