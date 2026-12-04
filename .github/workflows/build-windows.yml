@@ -24,18 +24,16 @@ jobs:
       - name: Enable Windows Desktop (if missing)
         run: flutter create --platforms=windows .
 
-      - name: Get dependencies
-        run: flutter pub get
-
-      - name: Fix broken mpv-dev download URL in media_kit
+      - name: Use official media_kit_libs_windows_video
         shell: pwsh
         run: |
-          $cmakeFile = "windows\flutter\ephemeral\.plugin_symlinks\media_kit_libs_windows_video\windows\CMakeLists.txt"
-          if (Test-Path $cmakeFile) {
-            Write-Host "Fetching official latest media_kit CMakeLists.txt..."
-            curl.exe -fsSL "https://githubusercontent.com" -o $cmakeFile
-            Write-Host "Successfully updated CMakeLists.txt from official media-kit repo!"
-          }
+          $pubspec = Get-Content "pubspec.yaml" -Raw
+          # 移除本地魔改的 media_kit_libs_windows_video 路径覆盖，改用 pub.dev 官方最新版
+          $pubspec = $pubspec -replace '(?ms)media_kit_libs_windows_video:\s*\r?\n\s+path:[^\r\n]+', 'media_kit_libs_windows_video: any'
+          Set-Content -Path "pubspec.yaml" -Value $pubspec
+
+      - name: Get dependencies
+        run: flutter pub get
 
       - name: Build Windows
         run: flutter build windows --release
