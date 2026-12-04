@@ -33,9 +33,6 @@ class PyValidation {
     this.degraded = false,
   });
 
-  /// 宿主校验超时降级放行：调用方已先行通过静态校验，超时多半是
-  /// 文件大、容器慢，不据此判死。ok 视为真，但 degraded 置真，
-  /// 导入结果里必须把这条备注写给用户看。
   const PyValidation.degraded()
     : ok = true,
       hasSpider = true,
@@ -63,18 +60,8 @@ class PyBridge {
   PyBridge._();
 
   static const _channel = MethodChannel('moyi/pybridge');
-
-  /// 状态探测超时：callRaw 的 70 秒超时只包住 'call' 调用，包不住
-  /// 前面的 ensureReady→status 探测；探测卡住时整个 py 调用永久挂起。
-  /// 现探测本身 10 秒封顶，超时按“不可用”回。
   static const probeTimeout = Duration(seconds: 10);
-
-  /// 校验调用超时：原先 validate 的通道调用不挂超时。
   static const validateTimeout = Duration(seconds: 30);
-
-  /// “不可用”结果短缓存：原先只有可用结果进缓存，不可用时每次调用
-  /// 都重新探测——全局搜索扇出几十个 py 站就是几十次重复探测。
-  /// 不可用结果缓存 5 秒，force 可绕过。
   static const negativeStatusTtl = Duration(seconds: 5);
 
   static PyRuntimeStatus? _statusCache;
@@ -84,11 +71,14 @@ class PyBridge {
   static Duration? _testTimeout;
   static DateTime Function()? _testClock;
 
+  // --- Windows 常驻 Python 守护进程状态 ---
+  static Process? _winProc;
+  static int _winReqId = 0;
+  static final Map<int, Completer<String>> _winPending = {};
+  static Future<bool>? _winStarting;
+
   static Duration get _effectiveProbeTimeout => _testTimeout ?? probeTimeout;
 
-  /// 校验超时按源码规模放宽：基础 30 秒，每多 512K 字符加 15 秒，
-  /// 120 秒封顶。2MB 级巨型蜘蛛光是把源码送进运行时做 ast.parse，
-  /// 在慢容器里就要十几秒，固定 30 秒会把正经文件误判超时判死。
   static Duration validateTimeoutFor(int sourceLength) {
     final steps = sourceLength ~/ (512 * 1024);
     final seconds = validateTimeout.inSeconds + steps * 15;
@@ -97,26 +87,169 @@ class PyBridge {
 
   static DateTime _now() => _testClock?.call() ?? DateTime.now();
 
-  /// 测试缝：覆盖状态探测实现（传 null 恢复真实探测）。
   @visibleForTesting
   static void setTestProbe(Future<PyRuntimeStatus> Function()? probe) {
     _testProbe = probe;
   }
 
-  /// 测试缝：覆盖探测/校验超时（传 null 恢复默认）。
   @visibleForTesting
   static void setTestTimeout(Duration? timeout) => _testTimeout = timeout;
 
-  /// 测试缝：覆盖时钟（传 null 恢复真实时钟），供失败缓存 TTL 测试。
   @visibleForTesting
   static void setTestClock(DateTime Function()? clock) => _testClock = clock;
 
-  /// 测试缝：清状态缓存与在途探测，供测试隔离。
   @visibleForTesting
   static void clearTestStatus() {
     _statusCache = null;
     _statusCachedAt = null;
     _statusInflight = null;
+  }
+
+  static String? _findWindowsPythonExe() {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final candidates = [
+      '$exeDir${Platform.pathSeparator}python${Platform.pathSeparator}python.exe',
+      '$exeDir${Platform.pathSeparator}python.exe',
+      'python',
+    ];
+    for (final c in candidates) {
+      if (c == 'python' || File(c).existsSync()) return c;
+    }
+    return null;
+  }
+
+  static String? _findWindowsPyHostDir() {
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final candidates = [
+      '$exeDir${Platform.pathSeparator}py_host',
+      '$exeDir${Platform.pathSeparator}data${Platform.pathSeparator}py_host',
+    ];
+    for (final c in candidates) {
+      if (File('$c${Platform.pathSeparator}py_spider_host.py').existsSync()) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  static Future<bool> _ensureWindowsDaemon() async {
+    if (_winProc != null) return true;
+    if (_winStarting != null) return _winStarting!;
+    final future = _startWindowsDaemon();
+    _winStarting = future;
+    try {
+      return await future;
+    } finally {
+      _winStarting = null;
+    }
+  }
+
+  static Future<bool> _startWindowsDaemon() async {
+    final pyExe = _findWindowsPythonExe();
+    final hostDir = _findWindowsPyHostDir();
+    if (pyExe == null || hostDir == null) return false;
+
+    const daemonCode = '''
+import sys, json, traceback
+sys.path.insert(0, sys.argv[1])
+import py_spider_host
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    method = req.get("method")
+    args = req.get("args", {})
+    try:
+        if method == "status":
+            res = json.dumps({"available": True, "python": sys.version.splitlines()[0]})
+        elif method == "validate":
+            res = py_spider_host.validate_source_json(args.get("source", ""))
+        elif method == "call":
+            res = py_spider_host.handle(args.get("path", ""), args.get("request", "{}"))
+        elif method == "dispose":
+            res = py_spider_host.dispose(args.get("path", ""))
+        elif method == "disposeAll":
+            res = py_spider_host.dispose_all()
+        else:
+            res = json.dumps({"ok": False, "error": "unknown method"})
+        out = {"id": rid, "ok": True, "result": str(res)}
+    except Exception as e:
+        out = {"id": rid, "ok": False, "error": f"{e}\\n{traceback.format_exc()}"}
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\\n")
+    sys.stdout.flush()
+''';
+
+    try {
+      final proc = await Process.start(
+        pyExe,
+        ['-u', '-c', daemonCode, hostDir],
+        environment: {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'},
+      );
+      _winProc = proc;
+      proc.stdout
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .listen((line) {
+        try {
+          final msg = jsonDecode(line) as Map<String, dynamic>;
+          final rid = msg['id'] as int?;
+          final completer = rid != null ? _winPending.remove(rid) : null;
+          if (completer != null && !completer.isCompleted) {
+            if (msg['ok'] == true) {
+              completer.complete(msg['result']?.toString() ?? '{}');
+            } else {
+              completer.completeError(
+                PlatformException(
+                  code: 'py_runtime_error',
+                  message: msg['error']?.toString() ?? 'Python 守护进程执行异常',
+                ),
+              );
+            }
+          }
+        } catch (_) {}
+      });
+      proc.exitCode.then((_) {
+        _winProc = null;
+        for (final c in _winPending.values) {
+          if (!c.isCompleted) {
+            c.completeError(
+              PlatformException(code: 'py_exit', message: 'Python 子进程已退出'),
+            );
+          }
+        }
+        _winPending.clear();
+      });
+      return true;
+    } catch (_) {
+      _winProc = null;
+      return false;
+    }
+  }
+
+  static Future<String?> _invokeBridge(
+    String method, [
+    Map<String, dynamic>? args,
+  ]) async {
+    if (Platform.isWindows) {
+      final ready = await _ensureWindowsDaemon();
+      if (!ready || _winProc == null) {
+        throw MissingPluginException('Windows 未找到 python.exe 或 py_host 目录');
+      }
+      final id = ++_winReqId;
+      final completer = Completer<String>();
+      _winPending[id] = completer;
+      final payload = jsonEncode({
+        'id': id,
+        'method': method,
+        'args': args ?? const {},
+      });
+      _winProc!.stdin.writeln(payload);
+      return completer.future;
+    }
+    return _channel.invokeMethod<String>(method, args);
   }
 
   static Future<PyRuntimeStatus> status({bool force = false}) async {
@@ -127,8 +260,6 @@ class PyBridge {
           _now().difference(_statusCachedAt!) < negativeStatusTtl;
       if (fresh) return cached;
     }
-    // 在途去重：并发的 status() 只发一次探测，后到的等同一单。
-    // force 跳过缓存读，但同样复用在途探测（探测结果本就是现取的）。
     final inflight = _statusInflight;
     if (inflight != null) return inflight;
     final future = _probeBounded();
@@ -158,14 +289,14 @@ class PyBridge {
   static Future<PyRuntimeStatus> _probe() async {
     final override = _testProbe;
     if (override != null) return override();
-    if (!Platform.isAndroid && !Platform.isIOS) {
+    if (!Platform.isAndroid && !Platform.isIOS && !Platform.isWindows) {
       return const PyRuntimeStatus(
         available: false,
-        detail: '非 Android/iOS 平台',
+        detail: '当前平台不支持 Python 桥',
       );
     }
     try {
-      final raw = await _channel.invokeMethod<String>('status');
+      final raw = await _invokeBridge('status');
       final decoded = jsonDecode(raw ?? '{}') as Map<String, dynamic>;
       if (decoded['available'] == true) {
         return PyRuntimeStatus(
@@ -174,8 +305,11 @@ class PyBridge {
         );
       }
       return const PyRuntimeStatus(available: false, detail: '桥未报告可用');
-    } on MissingPluginException {
-      return const PyRuntimeStatus(available: false, detail: '安装包未集成 Python 桥');
+    } on MissingPluginException catch (e) {
+      return PyRuntimeStatus(
+        available: false,
+        detail: e.message ?? '安装包未集成 Python 桥',
+      );
     } on PlatformException catch (error) {
       return PyRuntimeStatus(
         available: false,
@@ -195,75 +329,3 @@ class PyBridge {
     final status = await PyBridge.status();
     if (!status.available) return null;
     try {
-      final raw = await _channel
-          .invokeMethod<String>('validate', {'source': source})
-          .timeout(_testTimeout ?? validateTimeoutFor(source.length));
-      return PyValidation.fromJson(
-        Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map),
-      );
-    } on TimeoutException {
-      // 降级放行：静态校验已在调用方先行通过，宿主校验超时不整单
-      // 判死（与运行时不可用回 null 放行同口径），degraded 标记
-      // 让导入结果把备注写明。
-      return const PyValidation.degraded();
-    } on PlatformException catch (error) {
-      throw AppFailure('蜘蛛校验失败：${error.message ?? error.code}');
-    }
-  }
-
-  static Future<Map<String, dynamic>> call(
-    String path,
-    Map<String, dynamic> request,
-  ) async {
-    final data = await callRaw(path, request);
-    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
-  }
-
-  static Future<dynamic> callRaw(
-    String path,
-    Map<String, dynamic> request,
-  ) async {
-    await ensureReady();
-    final action = request['action']?.toString() ?? '';
-    try {
-      final raw = await _channel
-          .invokeMethod<String>('call', {
-            'path': path,
-            'request': jsonEncode(request),
-          })
-          .timeout(const Duration(seconds: 70));
-      final decoded = Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map);
-      if (decoded['ok'] != true) {
-        throw AppFailure(
-          'py 蜘蛛执行失败（步骤=$path/$action）：${decoded['error'] ?? '未知错误'}',
-        );
-      }
-      return decoded['data'];
-    } on TimeoutException {
-      unawaited(dispose(path));
-      throw AppFailure('py 蜘蛛执行超时（70 秒，步骤=$path/$action）：蜘蛛可能在等上游响应，请重试或换集');
-    } on PlatformException catch (error) {
-      throw AppFailure(
-        'py 蜘蛛执行失败（步骤=$path/$action）：${error.message ?? error.code}',
-      );
-    }
-  }
-
-  static Future<void> setCfDisguise(bool enabled) async {
-    try {
-      await callRaw('', {'action': 'setCfDisguise', 'enabled': enabled});
-    } catch (_) {}
-  }
-
-  static Future<void> dispose(String path) async {
-    try {
-      await _channel.invokeMethod<String>('dispose', {'path': path});
-    } catch (_) {}
-  }
-
-  static Future<void> disposeAll() async {
-    try {
-      await _channel.invokeMethod<String>('disposeAll');
-    } catch (_) {}
-  }
-}
