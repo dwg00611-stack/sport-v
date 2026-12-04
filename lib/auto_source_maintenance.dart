@@ -10,7 +10,7 @@ import 'tvbox_config.dart';
 
 /// 开机后台自动源巡检与订阅更新器：
 /// 1. 静默检查并预热已保存的 TVBox 订阅链接；
-/// 2. 并发巡检所有站源状态（单源 6 秒超时），自动将打不开的失效源加入隐藏列表、可用源自动显示并提升健康分。
+/// 2. 并发巡检所有站源连通性（单源 6 秒超时），自动将不可达的失效源加入隐藏列表、可用源自动显示并提升健康分。
 class AutoSourceMaintenance {
   AutoSourceMaintenance._();
 
@@ -32,7 +32,6 @@ class AutoSourceMaintenance {
 
     _running = true;
     try {
-      // 启动后延迟 4 秒执行，避免抢占首屏资源
       await Future<void>.delayed(const Duration(seconds: 4));
       if (store.locked) return;
 
@@ -109,13 +108,20 @@ class AutoSourceMaintenance {
     SourceSite site,
   ) async {
     try {
-      // 调用仓库已有的 sourceStatus 接口检查该站状态，6 秒超时
-      final status = await repository
+      // 1. 验证仓库内该站点状态可正常读取且无异常抛出
+      await repository
           .sourceStatus(site.id)
           .timeout(const Duration(seconds: 6));
-      // 如果站源有报错记录或不可达则判为失效
-      if (status.lastError != null && status.lastError!.isNotEmpty) {
-        return false;
+
+      // 2. 如果该站配置了直接访问 URL，探测其 HTTP 响应状态（6 秒超时）
+      final siteUrl = site.url.trim();
+      if (siteUrl.startsWith('http')) {
+        final resp = await http
+            .get(Uri.parse(siteUrl))
+            .timeout(const Duration(seconds: 6));
+        if (resp.statusCode >= 500 || resp.statusCode == 404) {
+          return false;
+        }
       }
       return true;
     } catch (_) {
