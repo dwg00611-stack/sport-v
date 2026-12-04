@@ -30,7 +30,6 @@ jobs:
           $gomod = Get-ChildItem -Recurse -Filter "go.mod" | Select-Object -First 1
           if ($gomod) {
             Push-Location $gomod.DirectoryName
-            # 自动寻找包含 package main 或实际 .go 源码的子目录
             $goFile = Get-ChildItem -Recurse -Filter "*.go" | Where-Object { $_.Name -notlike "*_test.go" } | Select-Object -First 1
             $targetDir = if ($goFile) { $goFile.DirectoryName } else { "." }
             Write-Host "Building Go Core from: $targetDir"
@@ -40,9 +39,7 @@ jobs:
             go build -buildmode=c-shared -o "$env:GITHUB_WORKSPACE\windows\runner\moyi_core.dll" $targetDir
             Pop-Location
           }
-          if (Test-Path "windows\runner\moyi_core.dll") {
-            Write-Host "Successfully built moyi_core.dll!"
-          } else {
+          if (-not (Test-Path "windows\runner\moyi_core.dll")) {
             throw "Failed to generate moyi_core.dll"
           }
 
@@ -59,8 +56,44 @@ jobs:
       - name: Build Windows
         run: flutter build windows --release
 
+      - name: Bundle Python Runtime & Spider Host for Windows
+        shell: pwsh
+        run: |
+          $releaseDir = "build\windows\x64\runner\Release"
+          $pyDir = "$releaseDir\python"
+          $hostDir = "$releaseDir\py_host"
+          New-Item -ItemType Directory -Force -Path $pyDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $hostDir | Out-Null
+
+          # 1. 下载嵌入式 Python 3.11.9 并配置 site-packages 支持
+          $pyZip = "$env:TEMP\python-embed.zip"
+          curl.exe -fsSL "https://python.org" -o $pyZip
+          Expand-Archive -Path $pyZip -DestinationPath $pyDir -Force
+
+          # 开启 ._pth 中的 import site 以便加载第三方爬虫库
+          $pthFile = Get-ChildItem -Path $pyDir -Filter "python*._pth" | Select-Object -First 1
+          if ($pthFile) {
+            $pthContent = Get-Content $pthFile.FullName
+            $pthContent = $pthContent -replace '#import site', 'import site'
+            Set-Content -Path $pthFile.FullName -Value $pthContent
+          }
+
+          # 2. 使用系统 Python 的 pip 为嵌入式环境预装爬虫常用库 (requests, bs4, pycryptodome, lxml)
+          New-Item -ItemType Directory -Force -Path "$pyDir\Lib\site-packages" | Out-Null
+          python -m pip install --target "$pyDir\Lib\site-packages" requests beautifulsoup4 pycryptodome lxml certifi urllib3
+
+          # 3. 复制仓库内的 py_spider_host.py 及其同目录所有依赖脚本到 py_host
+          $hostPy = Get-ChildItem -Recurse -Filter "py_spider_host.py" | Select-Object -First 1
+          if ($hostPy) {
+            Write-Host "Copying spider host from: $($hostPy.DirectoryName)"
+            Copy-Item -Path "$($hostPy.DirectoryName)\*" -Destination $hostDir -Recurse -Force
+          } else {
+            throw "py_spider_host.py not found in repository!"
+          }
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: moytv-windows-x64
+          name: moytv-windows-x64-full-py
           path: build/windows/x64/runner/Release/
+
