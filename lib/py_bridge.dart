@@ -109,9 +109,13 @@ class PyBridge {
   static Future<bool> _startWinDaemon() async {
     final pyExe = _findWinPy(), hostDir = _findWinHost();
     if (pyExe == null || hostDir == null) { RuntimeLog.record('软件/环境问题', '未找到内置 python.exe 或 py_host 目录'); return false; }
+    // 使用 ThreadPoolExecutor(max_workers=10) 并发调度所有爬虫请求，彻底防止单个卡死源阻塞其他正常源
     const code = 'import os,sys,json,time,threading,traceback,ctypes\n'
+        'from concurrent.futures import ThreadPoolExecutor\n'
         '_rpc_out=sys.stdout;sys.stdout=sys.stderr;sys.path.insert(0,sys.argv[1])\n'
         'ppid=int(sys.argv[2]) if len(sys.argv)>2 else 0\n'
+        '_write_lock=threading.Lock()\n'
+        '_pool=ThreadPoolExecutor(max_workers=10)\n'
         'def _watch():\n'
         ' k32=ctypes.windll.kernel32\n'
         ' while True:\n'
@@ -123,26 +127,29 @@ class PyBridge {
         '   if c.value!=259:os._exit(0)\n'
         'threading.Thread(target=_watch,daemon=True).start()\n'
         'import py_spider_host\n'
+        'def _task(q):\n'
+        ' i=q.get("id");m=q.get("method");a=q.get("args",{})\n'
+        ' try:\n'
+        '  if m=="status":r=json.dumps({"available":True,"python":sys.version.splitlines()[0]})\n'
+        '  elif m=="validate":r=py_spider_host.validate_source_json(a.get("source",""))\n'
+        '  elif m=="call":r=py_spider_host.handle(a.get("path",""),a.get("request","{}"))\n'
+        '  elif m=="dispose":r=py_spider_host.dispose(a.get("path",""))\n'
+        '  elif m=="disposeAll":r=py_spider_host.dispose_all()\n'
+        '  else:r=json.dumps({"ok":False,"error":"unknown"})\n'
+        '  o={"id":i,"ok":True,"result":str(r)}\n'
+        ' except Exception as e:o={"id":i,"ok":False,"error":f"{e}\\n{traceback.format_exc()}"}\n'
+        ' with _write_lock:\n'
+        '  _rpc_out.write(json.dumps(o,ensure_ascii=False)+"\\n");_rpc_out.flush()\n'
         'try:\n'
         ' for l in sys.stdin:\n'
         '  l=l.strip()\n'
         '  if not l:continue\n'
-        '  q=json.loads(l);i=q.get("id");m=q.get("method");a=q.get("args",{})\n'
-        '  try:\n'
-        '   if m=="status":r=json.dumps({"available":True,"python":sys.version.splitlines()[0]})\n'
-        '   elif m=="validate":r=py_spider_host.validate_source_json(a.get("source",""))\n'
-        '   elif m=="call":r=py_spider_host.handle(a.get("path",""),a.get("request","{}"))\n'
-        '   elif m=="dispose":r=py_spider_host.dispose(a.get("path",""))\n'
-        '   elif m=="disposeAll":r=py_spider_host.dispose_all()\n'
-        '   else:r=json.dumps({"ok":False,"error":"unknown"})\n'
-        '   o={"id":i,"ok":True,"result":str(r)}\n'
-        '  except Exception as e:o={"id":i,"ok":False,"error":f"{e}\\n{traceback.format_exc()}"}\n'
-        '  _rpc_out.write(json.dumps(o,ensure_ascii=False)+"\\n");_rpc_out.flush()\n'
+        '  _pool.submit(_task,json.loads(l))\n'
         'finally:os._exit(0)\n';
     try {
       final p = await Process.start(pyExe, ['-u', '-c', code, hostDir, '${pid}'], environment: {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'});
       _winProc = p;
-      RuntimeLog.record('系统正常', 'Python 守护进程启动成功 (PID=${p.pid})');
+      RuntimeLog.record('系统正常', 'Python 多线程守护进程启动成功 (PID=${p.pid})');
       unawaited(p.stderr.drain<void>());
       p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
         try {
@@ -201,13 +208,12 @@ class PyBridge {
     final d = await callRaw(path, request);
     return d is Map ? Map<String, dynamic>.from(d) : <String, dynamic>{};
   }
-
   static Future<dynamic> callRaw(String path, Map<String, dynamic> request) async {
     await ensureReady();
     final act = request['action']?.toString() ?? '';
     final shortName = path.split(RegExp(r'[/\\]')).last;
     final sw = Stopwatch()..start();
-       try {
+    try {
       final raw = await _invoke('call', {'path': path, 'request': jsonEncode(request)}).timeout(const Duration(seconds: 70));
       sw.stop();
       final d = Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map);
