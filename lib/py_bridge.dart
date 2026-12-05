@@ -5,28 +5,19 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'core_bridge.dart';
 
-/// 全局诊断日志器：自动写入 moytv_runtime.log 并区分 [源/网络问题] 与 [软件/环境问题]
 class RuntimeLog {
   RuntimeLog._();
   static final List<String> _entries = [];
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
   static File? _logFile;
-
   static List<String> get entries => List.unmodifiable(_entries);
-
-  static String get logFilePath {
-    _ensureFile();
-    return _logFile?.path ?? '';
-  }
 
   static void _ensureFile() {
     if (_logFile != null) return;
     try {
       final dir = File(Platform.resolvedExecutable).parent.path;
       _logFile = File('$dir\\moytv_runtime.log');
-      if (!_logFile!.existsSync()) {
-        _logFile!.writeAsStringSync('=== 魔蚁TV Windows 运行诊断日志 ===\n');
-      }
+      if (!_logFile!.existsSync()) _logFile!.writeAsStringSync('=== 魔蚁TV Windows 运行诊断日志 ===\n');
     } catch (_) {}
   }
 
@@ -36,36 +27,22 @@ class RuntimeLog {
     _entries.add(line);
     if (_entries.length > 300) _entries.removeAt(0);
     revision.value++;
-    try {
-      _ensureFile();
-      _logFile?.writeAsStringSync('$line\n', mode: FileMode.append);
-    } catch (_) {}
+    try { _ensureFile(); _logFile?.writeAsStringSync('$line\n', mode: FileMode.append); } catch (_) {}
   }
 
   static String diagnoseError(String rawError) {
-    final lower = rawError.toLowerCase();
-    if (lower.contains('modulenotfounderror') || lower.contains('no module named')) {
-      return '软件/环境问题（缺少 Python 第三方库，需用 pip 补装）';
-    }
-    if (lower.contains('未找到 python.exe') || lower.contains('py_host')) {
-      return '软件/环境问题（缺失内置 Python 运行时目录）';
-    }
-    if (lower.contains('超时') || lower.contains('timeout') || lower.contains('connection') || lower.contains('403') || lower.contains('404') || lower.contains('502')) {
-      return '源/网络问题（目标站服务器无响应、已失效，或屏蔽了当前海外 IP）';
-    }
-    if (lower.contains('章节 id 无效') || lower.contains('jsondecodeerror') || lower.contains('nonetype') || lower.contains('indexerror')) {
-      return '源本身问题（该爬虫规则已过期或目标网站改版，需更换其他源）';
-    }
+    final l = rawError.toLowerCase();
+    if (l.contains('modulenotfounderror') || l.contains('no module named')) return '软件/环境问题（缺少 Python 第三方库，需用 pip 补装）';
+    if (l.contains('未找到 python.exe') || l.contains('py_host')) return '软件/环境问题（缺失内置 Python 运行时目录）';
+    if (l.contains('超时') || l.contains('timeout') || l.contains('connection') || l.contains('403') || l.contains('404') || l.contains('502')) return '源/网络问题（目标站服务器无响应、已失效，或屏蔽了当前海外 IP）';
+    if (l.contains('章节 id 无效') || l.contains('jsondecodeerror') || l.contains('nonetype') || l.contains('indexerror')) return '源本身问题（该爬虫规则已过期或目标网站改版，需更换其他源）';
     return '源执行异常（请查看下方具体错误堆栈）';
   }
 
   static void clear() {
     _entries.clear();
     revision.value++;
-    try {
-      _ensureFile();
-      _logFile?.writeAsStringSync('=== 日志已清空 ===\n');
-    } catch (_) {}
+    try { _ensureFile(); _logFile?.writeAsStringSync('=== 日志已清空 ===\n'); } catch (_) {}
   }
 }
 
@@ -74,8 +51,7 @@ class PyRuntimeStatus {
   final bool available;
   final String python;
   final String detail;
-  String get notReadyMessage =>
-      'Python 运行时未就绪：当前安装包未包含可用的 CPython 运行时。该站已导入并可见，但需要使用带 Python 桥的安装包打开。${detail.isEmpty ? '' : '（$detail）'}';
+  String get notReadyMessage => 'Python 运行时未就绪：当前安装包未包含可用的 CPython 运行时。${detail.isEmpty ? '' : '（$detail）'}';
 }
 
 class PyValidation {
@@ -132,14 +108,9 @@ class PyBridge {
 
   static Future<bool> _startWinDaemon() async {
     final pyExe = _findWinPy(), hostDir = _findWinHost();
-    if (pyExe == null || hostDir == null) {
-      RuntimeLog.record('软件/环境问题', '未找到内置 python.exe 或 py_host 目录');
-      return false;
-    }
+    if (pyExe == null || hostDir == null) { RuntimeLog.record('软件/环境问题', '未找到内置 python.exe 或 py_host 目录'); return false; }
     const code = 'import os,sys,json,time,threading,traceback,ctypes\n'
-        '_rpc_out=sys.stdout\n'
-        'sys.stdout=sys.stderr\n'
-        'sys.path.insert(0,sys.argv[1])\n'
+        '_rpc_out=sys.stdout;sys.stdout=sys.stderr;sys.path.insert(0,sys.argv[1])\n'
         'ppid=int(sys.argv[2]) if len(sys.argv)>2 else 0\n'
         'def _watch():\n'
         ' k32=ctypes.windll.kernel32\n'
@@ -148,10 +119,8 @@ class PyBridge {
         '  if ppid>0:\n'
         '   h=k32.OpenProcess(0x1000,False,ppid)\n'
         '   if not h:os._exit(0)\n'
-        '   code=ctypes.c_ulong()\n'
-        '   k32.GetExitCodeProcess(h,ctypes.byref(code))\n'
-        '   k32.CloseHandle(h)\n'
-        '   if code.value!=259:os._exit(0)\n'
+        '   c=ctypes.c_ulong();k32.GetExitCodeProcess(h,ctypes.byref(c));k32.CloseHandle(h)\n'
+        '   if c.value!=259:os._exit(0)\n'
         'threading.Thread(target=_watch,daemon=True).start()\n'
         'import py_spider_host\n'
         'try:\n'
@@ -169,14 +138,9 @@ class PyBridge {
         '   o={"id":i,"ok":True,"result":str(r)}\n'
         '  except Exception as e:o={"id":i,"ok":False,"error":f"{e}\\n{traceback.format_exc()}"}\n'
         '  _rpc_out.write(json.dumps(o,ensure_ascii=False)+"\\n");_rpc_out.flush()\n'
-        'finally:\n'
-        ' os._exit(0)\n';
+        'finally:os._exit(0)\n';
     try {
-      final p = await Process.start(
-        pyExe,
-        ['-u', '-c', code, hostDir, '${pid}'],
-        environment: {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'},
-      );
+      final p = await Process.start(pyExe, ['-u', '-c', code, hostDir, '${pid}'], environment: {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'});
       _winProc = p;
       RuntimeLog.record('系统正常', 'Python 守护进程启动成功 (PID=${p.pid})');
       unawaited(p.stderr.drain<void>());
@@ -189,17 +153,9 @@ class PyBridge {
           }
         } catch (_) {}
       });
-      p.exitCode.then((code) {
-        RuntimeLog.record('系统提示', 'Python 守护进程已退出 (code=$code)');
-        _winProc = null;
-        _winPending.clear();
-      });
+      p.exitCode.then((code) { RuntimeLog.record('系统提示', 'Python 守护进程已退出 (code=$code)'); _winProc = null; _winPending.clear(); });
       return true;
-    } catch (e) {
-      RuntimeLog.record('软件/环境问题', 'Python 守护进程启动失败: $e');
-      _winProc = null;
-      return false;
-    }
+    } catch (e) { RuntimeLog.record('软件/环境问题', 'Python 守护进程启动失败: $e'); _winProc = null; return false; }
   }
 
   static Future<String?> _invoke(String m, [Map<String, dynamic>? a]) async {
@@ -228,10 +184,7 @@ class PyBridge {
     try { final r = await f; _statusCache = r; _statusCachedAt = DateTime.now(); return r; } finally { _statusInflight = null; }
   }
 
-  static Future<void> ensureReady() async {
-    final s = await status();
-    if (!s.available) throw AppFailure(s.notReadyMessage);
-  }
+  static Future<void> ensureReady() async { final s = await status(); if (!s.available) throw AppFailure(s.notReadyMessage); }
 
   static Future<PyValidation?> validate(String source) async {
     if (!(await status()).available) return null;
@@ -240,12 +193,18 @@ class PyBridge {
       final v = PyValidation.fromJson(Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map));
       RuntimeLog.record(v.ok ? '源校验通过' : '源本身问题', v.ok ? '蜘蛛脚本静态与依赖校验成功' : '校验失败: ${v.error} ${v.missing}');
       return v;
-    } on TimeoutException {
-      RuntimeLog.record('源/网络问题', '蜘蛛校验超时 (60秒)');
-      return const PyValidation.degraded();
-    } on PlatformException catch (e) {
-      RuntimeLog.record(RuntimeLog.diagnoseError(e.message ?? ''), '蜘蛛校验异常: ${e.message ?? e.code}');
-      throw AppFailure('蜘蛛校验失败：${e.message ?? e.code}');
-    }
+    } on TimeoutException { RuntimeLog.record('源/网络问题', '蜘蛛校验超时 (60秒)'); return const PyValidation.degraded(); }
+    on PlatformException catch (e) { RuntimeLog.record(RuntimeLog.diagnoseError(e.message ?? ''), '蜘蛛校验异常: ${e.message ?? e.code}'); throw AppFailure('蜘蛛校验失败：${e.message ?? e.code}'); }
   }
 
+  static Future<Map<String, dynamic>> call(String path, Map<String, dynamic> request) async {
+    final d = await callRaw(path, request);
+    return d is Map ? Map<String, dynamic>.from(d) : <String, dynamic>{};
+  }
+
+  static Future<dynamic> callRaw(String path, Map<String, dynamic> request) async {
+    await ensureReady();
+    final act = request['action']?.toString() ?? '';
+    final shortName = path.split(RegExp(r'[/\\]')).last;
+    final sw = Stopwatch()..start();
+    try {
