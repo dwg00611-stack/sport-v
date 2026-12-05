@@ -82,6 +82,24 @@ class PyBridge {
   @visibleForTesting
   static void clearTestStatus() { _statusCache = null; _statusCachedAt = null; _statusInflight = null; }
 
+  /// 一键热重启 Python 守护进程（按 F5 调用），瞬间清空所有卡死在后台的旧网络请求
+  static Future<void> resetWinDaemon() async {
+    if (!Platform.isWindows) return;
+    try {
+      _winProc?.kill();
+    } catch (_) {}
+    _winProc = null;
+    for (final c in _winPending.values) {
+      if (!c.isCompleted) {
+        c.completeError(PlatformException(code: 'reset', message: '用户重置连接'));
+      }
+    }
+    _winPending.clear();
+    _statusCache = null;
+    RuntimeLog.record('系统优化', '已重置后台爬虫连接池，恢复满血速度');
+    await _ensureWinDaemon();
+  }
+
   static String? _findWinPy() {
     final dir = File(Platform.resolvedExecutable).parent.path;
     for (final c in ['$dir\\python\\python.exe', '$dir\\python.exe', 'python']) {
@@ -109,13 +127,14 @@ class PyBridge {
   static Future<bool> _startWinDaemon() async {
     final pyExe = _findWinPy(), hostDir = _findWinHost();
     if (pyExe == null || hostDir == null) { RuntimeLog.record('软件/环境问题', '未找到内置 python.exe 或 py_host 目录'); return false; }
-    // 使用 ThreadPoolExecutor(max_workers=10) 并发调度所有爬虫请求，彻底防止单个卡死源阻塞其他正常源
-    const code = 'import os,sys,json,time,threading,traceback,ctypes\n'
+    // 扩容至 32 并发线程 + 全局请求默认 15 秒超时限制，杜绝换源后后台死链排队阻塞
+    const code = 'import os,sys,json,time,socket,threading,traceback,ctypes\n'
         'from concurrent.futures import ThreadPoolExecutor\n'
+        'socket.setdefaulttimeout(18)\n'
         '_rpc_out=sys.stdout;sys.stdout=sys.stderr;sys.path.insert(0,sys.argv[1])\n'
         'ppid=int(sys.argv[2]) if len(sys.argv)>2 else 0\n'
         '_write_lock=threading.Lock()\n'
-        '_pool=ThreadPoolExecutor(max_workers=10)\n'
+        '_pool=ThreadPoolExecutor(max_workers=32)\n'
         'def _watch():\n'
         ' k32=ctypes.windll.kernel32\n'
         ' while True:\n'
@@ -149,7 +168,7 @@ class PyBridge {
     try {
       final p = await Process.start(pyExe, ['-u', '-c', code, hostDir, '${pid}'], environment: {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'});
       _winProc = p;
-      RuntimeLog.record('系统正常', 'Python 多线程守护进程启动成功 (PID=${p.pid})');
+      RuntimeLog.record('系统正常', 'Python 32线程高速守护进程启动成功 (PID=${p.pid})');
       unawaited(p.stderr.drain<void>());
       p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
         try {
@@ -200,7 +219,7 @@ class PyBridge {
       final v = PyValidation.fromJson(Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map));
       RuntimeLog.record(v.ok ? '源校验通过' : '源本身问题', v.ok ? '蜘蛛脚本静态与依赖校验成功' : '校验失败: ${v.error} ${v.missing}');
       return v;
-    } on TimeoutException { RuntimeLog.record('源/网络问题', '蜘蛛校验超时 (60秒)'); return const PyValidation.degraded(); }
+  } on TimeoutException { RuntimeLog.record('源/网络问题', '蜘蛛校验超时 (60秒)'); return const PyValidation.degraded(); }
     on PlatformException catch (e) { RuntimeLog.record(RuntimeLog.diagnoseError(e.message ?? ''), '蜘蛛校验异常: ${e.message ?? e.code}'); throw AppFailure('蜘蛛校验失败：${e.message ?? e.code}'); }
   }
 
@@ -208,13 +227,14 @@ class PyBridge {
     final d = await callRaw(path, request);
     return d is Map ? Map<String, dynamic>.from(d) : <String, dynamic>{};
   }
+
   static Future<dynamic> callRaw(String path, Map<String, dynamic> request) async {
     await ensureReady();
     final act = request['action']?.toString() ?? '';
     final shortName = path.split(RegExp(r'[/\\]')).last;
     final sw = Stopwatch()..start();
     try {
-      final raw = await _invoke('call', {'path': path, 'request': jsonEncode(request)}).timeout(const Duration(seconds: 70));
+      final raw = await _invoke('call', {'path': path, 'request': jsonEncode(request)}).timeout(const Duration(seconds: 35));
       sw.stop();
       final d = Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map);
       if (d['ok'] != true) {
@@ -226,8 +246,8 @@ class PyBridge {
       return d['data'];
     } on TimeoutException {
       unawaited(dispose(path));
-      RuntimeLog.record('源/网络问题', '[$shortName/$act] 执行超时 (70秒)');
-      throw AppFailure('py 蜘蛛执行超时（70秒）');
+      RuntimeLog.record('源/网络问题', '[$shortName/$act] 执行超时 (35秒)');
+      throw AppFailure('py 蜘蛛执行超时（35秒）');
     } on PlatformException catch (e) {
       final err = e.message ?? e.code;
       RuntimeLog.record(RuntimeLog.diagnoseError(err), '[$shortName/$act] 异常: $err');
@@ -242,5 +262,3 @@ class PyBridge {
     try { await _invoke('disposeAll'); } catch (_) {}
   }
 }
-// END_OF_PY_BRIDGE
-
