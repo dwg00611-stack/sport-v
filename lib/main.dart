@@ -1,3 +1,4 @@
+import 'py_bridge.dart';
 import 'dart:io';
 import 'dart:async';
 
@@ -214,7 +215,6 @@ class _AppBootstrapState extends State<AppBootstrap>
       if (created != null) {
         unawaited(created.migrateLegacyThemeSettings());
         unawaited(created.repairImportedJsonListNames());
-        unawaited(AutoSourceMaintenance.runAtStartup(store: created, repository: repository));
       }
     } catch (failure) {
       if (mounted) {
@@ -233,15 +233,83 @@ class _AppBootstrapState extends State<AppBootstrap>
         home: const TamperScreen(),
       );
     }
-    return MoyiApp(
-      repository: repository,
-      store: store,
-      bootstrapError: error?.toString(),
-      onRetry: _initialize,
-      television: device.television,
-      version: device.version,
-      navigatorKey: navigator,
+      return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.f12): () {
+          final ctx = navigator.currentContext;
+          if (ctx == null) return;
+          showDialog<void>(
+            context: ctx,
+            builder: (dialogCtx) => AlertDialog(
+              title: Row(
+                children: [
+                  const Icon(Icons.bug_report_rounded),
+                  const SizedBox(width: 8),
+                  const Expanded(child: Text('运行诊断日志 (F12)')),
+                  TextButton(
+                    onPressed: () {
+                      Clipboard.setData(
+                        ClipboardData(text: RuntimeLog.entries.join('\n')),
+                      );
+                    },
+                    child: const Text('复制全部'),
+                  ),
+                  TextButton(
+                    onPressed: () => RuntimeLog.clear(),
+                    child: const Text('清空'),
+                  ),
+                ],
+              ),
+              content: SizedBox(
+                width: 720,
+                height: 460,
+                child: ValueListenableBuilder<int>(
+                  valueListenable: RuntimeLog.revision,
+                  builder: (_, __, ___) {
+                    final items = RuntimeLog.entries.reversed.toList();
+                    if (items.isEmpty) {
+                      return const Center(child: Text('暂无运行日志，请先打开或切换任意站源'));
+                    }
+                    return ListView.separated(
+                      itemCount: items.length,
+                      separatorBuilder: (_, __) => const Divider(height: 8),
+                      itemBuilder: (_, i) {
+                        final line = items[i];
+                        final isErr = line.contains('问题]') || line.contains('异常]');
+                        return SelectableText(
+                          line,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontFamily: 'Consolas',
+                            color: isErr ? Colors.redAccent : null,
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogCtx).pop(),
+                  child: const Text('关闭'),
+                ),
+              ],
+            ),
+          );
+        },
+      },
+      child: MoyiApp(
+        repository: repository,
+        store: store,
+        bootstrapError: error?.toString(),
+        onRetry: _initialize,
+        television: device.television,
+        version: device.version,
+        navigatorKey: navigator,
+      ),
     );
+
   }
 }
 
