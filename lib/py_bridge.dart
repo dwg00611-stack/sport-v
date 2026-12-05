@@ -5,6 +5,70 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'core_bridge.dart';
 
+/// 全局诊断日志器：自动写入 moytv_runtime.log 并区分 [源/网络问题] 与 [软件/环境问题]
+class RuntimeLog {
+  RuntimeLog._();
+  static final List<String> _entries = [];
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+  static File? _logFile;
+
+  static List<String> get entries => List.unmodifiable(_entries);
+
+  static String get logFilePath {
+    _ensureFile();
+    return _logFile?.path ?? '';
+  }
+
+  static void _ensureFile() {
+    if (_logFile != null) return;
+    try {
+      final dir = File(Platform.resolvedExecutable).parent.path;
+      _logFile = File('$dir\\moytv_runtime.log');
+      if (!_logFile!.existsSync()) {
+        _logFile!.writeAsStringSync('=== 魔蚁TV Windows 运行诊断日志 ===\n');
+      }
+    } catch (_) {}
+  }
+
+  static void record(String category, String message) {
+    final now = DateTime.now().toString().substring(11, 19);
+    final line = '[$now] [$category] $message';
+    _entries.add(line);
+    if (_entries.length > 300) _entries.removeAt(0);
+    revision.value++;
+    try {
+      _ensureFile();
+      _logFile?.writeAsStringSync('$line\n', mode: FileMode.append);
+    } catch (_) {}
+  }
+
+  static String diagnoseError(String rawError) {
+    final lower = rawError.toLowerCase();
+    if (lower.contains('modulenotfounderror') || lower.contains('no module named')) {
+      return '软件/环境问题（缺少 Python 第三方库，需用 pip 补装）';
+    }
+    if (lower.contains('未找到 python.exe') || lower.contains('py_host')) {
+      return '软件/环境问题（缺失内置 Python 运行时目录）';
+    }
+    if (lower.contains('超时') || lower.contains('timeout') || lower.contains('connection') || lower.contains('403') || lower.contains('404') || lower.contains('502')) {
+      return '源/网络问题（目标站服务器无响应、已失效，或屏蔽了当前海外 IP）';
+    }
+    if (lower.contains('章节 id 无效') || lower.contains('jsondecodeerror') || lower.contains('nonetype') || lower.contains('indexerror')) {
+      return '源本身问题（该爬虫规则已过期或目标网站改版，需更换其他源）';
+    }
+    return '源执行异常（请查看下方具体错误堆栈）';
+  }
+
+  static void clear() {
+    _entries.clear();
+    revision.value++;
+    try {
+      _ensureFile();
+      _logFile?.writeAsStringSync('=== 日志已清空 ===\n');
+    } catch (_) {}
+  }
+}
+
 class PyRuntimeStatus {
   const PyRuntimeStatus({required this.available, this.python = '', this.detail = ''});
   final bool available;
@@ -68,8 +132,10 @@ class PyBridge {
 
   static Future<bool> _startWinDaemon() async {
     final pyExe = _findWinPy(), hostDir = _findWinHost();
-    if (pyExe == null || hostDir == null) return false;
-    // 内置父进程存活看门狗：一旦主程序退出（stdin 关闭或父 PID 消失），Python 子进程毫秒级自动退出，绝不残留后台
+    if (pyExe == null || hostDir == null) {
+      RuntimeLog.record('软件/环境问题', '未找到内置 python.exe 或 py_host 目录');
+      return false;
+    }
     const code = 'import os,sys,json,time,threading,traceback,ctypes\n'
         '_rpc_out=sys.stdout\n'
         'sys.stdout=sys.stderr\n'
@@ -112,6 +178,7 @@ class PyBridge {
         environment: {'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'},
       );
       _winProc = p;
+      RuntimeLog.record('系统正常', 'Python 守护进程启动成功 (PID=${p.pid})');
       unawaited(p.stderr.drain<void>());
       p.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
         try {
@@ -122,9 +189,17 @@ class PyBridge {
           }
         } catch (_) {}
       });
-      p.exitCode.then((_) { _winProc = null; _winPending.clear(); });
+      p.exitCode.then((code) {
+        RuntimeLog.record('系统提示', 'Python 守护进程已退出 (code=$code)');
+        _winProc = null;
+        _winPending.clear();
+      });
       return true;
-    } catch (_) { _winProc = null; return false; }
+    } catch (e) {
+      RuntimeLog.record('软件/环境问题', 'Python 守护进程启动失败: $e');
+      _winProc = null;
+      return false;
+    }
   }
 
   static Future<String?> _invoke(String m, [Map<String, dynamic>? a]) async {
@@ -162,40 +237,15 @@ class PyBridge {
     if (!(await status()).available) return null;
     try {
       final raw = await _invoke('validate', {'source': source}).timeout(const Duration(seconds: 60));
-      return PyValidation.fromJson(Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map));
-    } on TimeoutException { return const PyValidation.degraded(); }
-    on PlatformException catch (e) { throw AppFailure('蜘蛛校验失败：${e.message ?? e.code}'); }
-  }
-
-  static Future<Map<String, dynamic>> call(String path, Map<String, dynamic> request) async {
-    final d = await callRaw(path, request);
-    return d is Map ? Map<String, dynamic>.from(d) : <String, dynamic>{};
-  }
-
-  static Future<dynamic> callRaw(String path, Map<String, dynamic> request) async {
-    await ensureReady();
-    final act = request['action']?.toString() ?? '';
-    try {
-      final raw = await _invoke('call', {'path': path, 'request': jsonEncode(request)}).timeout(const Duration(seconds: 70));
-      final d = Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map);
-      if (d['ok'] != true) throw AppFailure('py 蜘蛛执行失败（步骤=$path/$act）：${d['error'] ?? '未知错误'}');
-      return d['data'];
-    } on TimeoutException { unawaited(dispose(path)); throw AppFailure('py 蜘蛛执行超时（70秒）'); }
-    on PlatformException catch (e) { throw AppFailure('py 蜘蛛执行失败：${e.message ?? e.code}'); }
-  }
-
-  static Future<void> setCfDisguise(bool enabled) async { try { await callRaw('', {'action': 'setCfDisguise', 'enabled': enabled}); } catch (_) {} }
-  static Future<void> dispose(String path) async { try { await _invoke('dispose', {'path': path}); } catch (_) {} }
-  static Future<void> disposeAll() async {
-    if (Platform.isWindows) {
-      try {
-        _winProc?.kill();
-        _winProc = null;
-        _winPending.clear();
-      } catch (_) {}
-      return;
+      final v = PyValidation.fromJson(Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map));
+      RuntimeLog.record(v.ok ? '源校验通过' : '源本身问题', v.ok ? '蜘蛛脚本静态与依赖校验成功' : '校验失败: ${v.error} ${v.missing}');
+      return v;
+    } on TimeoutException {
+      RuntimeLog.record('源/网络问题', '蜘蛛校验超时 (60秒)');
+      return const PyValidation.degraded();
+    } on PlatformException catch (e) {
+      RuntimeLog.record(RuntimeLog.diagnoseError(e.message ?? ''), '蜘蛛校验异常: ${e.message ?? e.code}');
+      throw AppFailure('蜘蛛校验失败：${e.message ?? e.code}');
     }
-    try { await _invoke('disposeAll'); } catch (_) {}
   }
-}
-// END_OF_PY_BRIDGE
+
