@@ -362,7 +362,11 @@ class _PlayerControlsState extends State<PlayerControls> {
             behavior: HitTestBehavior.opaque,
             onPointerDown: (event) {
               widget.onFocusSurface();
-              widget.interactions.pointerDown(
+                            if (event.buttons == 2 || event.buttons == 8) {
+                widget.onBack();
+                return;
+              }
+             widget.interactions.pointerDown(
                 event,
                 swipeEnabled: widget.swipeEnabled,
                 height: constraints.maxHeight,
@@ -466,6 +470,51 @@ class _PlayerControlsState extends State<PlayerControls> {
               ),
             ),
           _gestureFeedback(),
+                    Positioned(
+            top: 14,
+            left: 14,
+            child: SafeArea(
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: widget.onBack,
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.48),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.22),
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.arrow_back_ios_new_rounded,
+                          color: Colors.white,
+                          size: 16,
+                        ),
+                        SizedBox(width: 4),
+                        Text(
+                          '返回',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
           _boostBadge(),
         ],
       ),
