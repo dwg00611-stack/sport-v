@@ -1,3 +1,4 @@
+import 'auto_source_maintenance.dart';
 import 'py_bridge.dart';
 import 'dart:io';
 import 'dart:async';
@@ -215,6 +216,7 @@ class _AppBootstrapState extends State<AppBootstrap>
       if (created != null) {
         unawaited(created.migrateLegacyThemeSettings());
         unawaited(created.repairImportedJsonListNames());
+        unawaited(AutoSourceMaintenance.syncSubscriptionsAtStartup(store: created, repository: repository));
       }
     } catch (failure) {
       if (mounted) {
