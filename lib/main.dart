@@ -237,6 +237,7 @@ class _AppBootstrapState extends State<AppBootstrap>
     }
       return CallbackShortcuts(
       bindings: {
+        const SingleActivator(LogicalKeyboardKey.f5): () => unawaited(PyBridge.resetWinDaemon()),
         const SingleActivator(LogicalKeyboardKey.f12): () {
           final ctx = navigator.currentContext;
           if (ctx == null) return;
