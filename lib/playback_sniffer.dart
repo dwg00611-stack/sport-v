@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -373,7 +374,10 @@ class _SniffWebViewPageState extends State<SniffWebViewPage> {
     if (timeout != null && (widget.autoPlay || widget.embedded)) {
       _timeoutTimer = Timer(timeout, _handleSniffTimeout);
     }
-    if (!_supported) return;
+    if (!_supported) {
+  unawaited(_desktopHttpSniff());
+  return;
+};
     final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
@@ -472,7 +476,63 @@ class _SniffWebViewPageState extends State<SniffWebViewPage> {
       _polling = false;
     }
   }
+  /// Windows / 桌面端纯 HTTP + iframe 递归直链嗅探（零 WebView 依赖）
+  Future<void> _desktopHttpSniff() async {
+    final visited = <String>{};
+    Future<void> scanPage(String pageUrl, String referer, int depth) async {
+      if (!mounted || _autoPlayed || _delivered || depth > 2) return;
+      final cleanUrl = pageUrl.trim();
+      if (cleanUrl.isEmpty || !cleanUrl.startsWith('http') || !visited.add(cleanUrl)) {
+        return;
+      }
+      try {
+        final reqHeaders = <String, String>{
+          'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          if (referer.isNotEmpty) 'Referer': referer,
+          ...widget.headers,
+        };
+        final resp = await http
+            .get(Uri.parse(cleanUrl), headers: reqHeaders)
+            .timeout(const Duration(seconds: 12));
+        if (resp.statusCode >= 400 || !mounted || _autoPlayed) return;
 
+        final rawBody = utf8.decode(resp.bodyBytes, allowMalformed: true);
+        final unescaped = rawBody.replaceAll(r'\/', '/');
+        String urlDecoded = '';
+        try {
+          urlDecoded = Uri.decodeFull(unescaped);
+        } catch (_) {}
+
+        final combined = '$unescaped\n$urlDecoded';
+        var changed = false;
+        for (final mediaUrl in MediaSniffer.extractFromText(combined)) {
+          if (_service.add(mediaUrl)) changed = true;
+        }
+        for (final auxUrl in MediaSniffer.extractAuxFromText(combined)) {
+          if (_service.addAux(auxUrl)) changed = true;
+        }
+        if (changed && mounted) setState(() {});
+        await _maybeAutoPlay();
+        if (_autoPlayed || _delivered) return;
+
+        final baseUri = Uri.parse(cleanUrl);
+        final iframeMatches = RegExp(
+          r'''<iframe[^>]+src=["']([^"']+)["']''',
+          caseSensitive: false,
+        ).allMatches(unescaped);
+        for (final m in iframeMatches) {
+          final src = m.group(1)?.trim() ?? '';
+          if (src.isEmpty || src.startsWith('javascript:')) continue;
+          final nextUri = baseUri.resolve(src).toString();
+          await scanPage(nextUri, cleanUrl, depth + 1);
+          if (_autoPlayed || _delivered) return;
+        }
+      } catch (_) {}
+    }
+
+    await scanPage(widget.pageUrl, '', 0);
+  }
   /// 自动递送：首选候选先过轻验（[SniffWebViewPage.validateCandidate]），
   /// 验活才递给播放器；验死就剔除该候选、继续嗅探下一个，
   /// 不把死链递出去让播放器白白报错。
