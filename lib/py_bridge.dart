@@ -207,4 +207,34 @@ class PyBridge {
     final act = request['action']?.toString() ?? '';
     final shortName = path.split(RegExp(r'[/\\]')).last;
     final sw = Stopwatch()..start();
-    try {
+       try {
+      final raw = await _invoke('call', {'path': path, 'request': jsonEncode(request)}).timeout(const Duration(seconds: 70));
+      sw.stop();
+      final d = Map<String, dynamic>.from(jsonDecode(raw ?? '{}') as Map);
+      if (d['ok'] != true) {
+        final err = d['error']?.toString() ?? '未知错误';
+        RuntimeLog.record(RuntimeLog.diagnoseError(err), '[$shortName/$act] 失败 (${sw.elapsedMilliseconds}ms): $err');
+        throw AppFailure('py 蜘蛛执行失败（步骤=$shortName/$act）：$err');
+      }
+      if (shortName.isNotEmpty) RuntimeLog.record('请求成功', '[$shortName/$act] 耗时 ${sw.elapsedMilliseconds}ms');
+      return d['data'];
+    } on TimeoutException {
+      unawaited(dispose(path));
+      RuntimeLog.record('源/网络问题', '[$shortName/$act] 执行超时 (70秒)');
+      throw AppFailure('py 蜘蛛执行超时（70秒）');
+    } on PlatformException catch (e) {
+      final err = e.message ?? e.code;
+      RuntimeLog.record(RuntimeLog.diagnoseError(err), '[$shortName/$act] 异常: $err');
+      throw AppFailure('py 蜘蛛执行失败：$err');
+    }
+  }
+
+  static Future<void> setCfDisguise(bool enabled) async { try { await callRaw('', {'action': 'setCfDisguise', 'enabled': enabled}); } catch (_) {} }
+  static Future<void> dispose(String path) async { try { await _invoke('dispose', {'path': path}); } catch (_) {} }
+  static Future<void> disposeAll() async {
+    if (Platform.isWindows) { try { _winProc?.kill(); _winProc = null; _winPending.clear(); } catch (_) {} return; }
+    try { await _invoke('disposeAll'); } catch (_) {}
+  }
+}
+// END_OF_PY_BRIDGE
+
