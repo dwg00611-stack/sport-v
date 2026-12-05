@@ -1,118 +1,83 @@
 import 'dart:async';
-import 'dart:convert';
-import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'core_bridge.dart';
 import 'local_store.dart';
-import 'models.dart';
-import 'site_health.dart';
+import 'py_bridge.dart';
 import 'tvbox_config.dart';
 
-/// 开机后台自动源巡检与订阅更新器：
-/// 1. 静默检查并预热已保存的 TVBox 订阅链接；
-/// 2. 并发巡检所有站源状态（单源 6 秒超时），自动将不可达或异常的失效源加入隐藏列表、可用源自动显示并提升健康分。
+/// 默认订阅源自动预设与定时静默更新器
 class AutoSourceMaintenance {
   AutoSourceMaintenance._();
 
-  static bool _running = false;
-  static const _prefsLastCheckKey = 'auto_source_last_check_ms';
-  static const _checkInterval = Duration(hours: 12);
+  /// 在这里填入你的默认订阅源链接（支持一条或多条 TVBox JSON 订阅链接）：
+  static const List<({String name, String url})> defaultSubscriptions = [
+    (name: '默认订阅源', url: 'https://你的订阅链接地址/tvbox.json'),
+  ];
 
-  static Future<void> runAtStartup({
+  static bool _running = false;
+  static const _prefsLastSyncKey = 'auto_sub_last_sync_ms';
+  static const _syncInterval = Duration(hours: 6);
+
+  static Future<void> syncSubscriptionsAtStartup({
     required LocalStore store,
     required AppRepository repository,
     bool force = false,
   }) async {
     if (_running || store.locked) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final lastMs = store.preferences.getInt(_prefsLastCheckKey) ?? 0;
-    if (!force && nowMs - lastMs < _checkInterval.inMilliseconds) {
+    final lastMs = store.preferences.getInt(_prefsLastSyncKey) ?? 0;
+    if (!force && nowMs - lastMs < _syncInterval.inMilliseconds) {
       return;
     }
 
     _running = true;
     try {
-      await Future<void>.delayed(const Duration(seconds: 4));
+      // 延迟 3 秒执行，不阻塞首屏启动
+      await Future<void>.delayed(const Duration(seconds: 3));
       if (store.locked) return;
 
-      // 1. 检查所有已保存的 TVBox 外部订阅链接连通性
-      try {
-        for (final cfg in TvBoxConfigStore.configs) {
-          final url = cfg.url.trim();
-          if (url.startsWith('http')) {
-            await http
-                .get(Uri.parse(url))
-                .timeout(const Duration(seconds: 10))
-                .catchError((_) => http.Response('', 500));
+      final importer = TvBoxImporter(repository);
+      final existingUrls = TvBoxConfigStore.configs
+          .map((c) => c.url.trim())
+          .where((u) => u.isNotEmpty)
+          .toSet();
+
+      // 1. 导入预设的默认订阅链接（若尚未添加）
+      for (final item in defaultSubscriptions) {
+        final url = item.url.trim();
+        if (url.isEmpty || url.contains('你的订阅链接地址') || !url.startsWith('http')) {
+          continue;
+        }
+        if (!existingUrls.contains(url)) {
+          try {
+            final report = await importer
+                .importFromUrl(url, displayName: item.name)
+                .timeout(const Duration(seconds: 35));
+            RuntimeLog.record('订阅更新', '默认订阅「${item.name}」导入成功：${report.summary}');
+          } catch (e) {
+            RuntimeLog.record('源/网络问题', '默认订阅「${item.name}」导入失败: $e');
           }
         }
-      } catch (_) {}
-
-      // 2. 并发分批探测所有站源状态（每批 6 个并发，单源 6 秒超时）
-      final allSources = List<SourceSite>.of(store.sources);
-      final hidden = Set<String>.of(store.hiddenSites);
-      var changed = false;
-
-      const batchSize = 6;
-      for (var i = 0; i < allSources.length; i += batchSize) {
-        if (store.locked) break;
-        final batch = allSources.skip(i).take(batchSize).toList();
-        await Future.wait(batch.map((site) async {
-          final sw = Stopwatch()..start();
-          final ok = await _probeSingleSource(repository, site);
-          sw.stop();
-          if (ok) {
-            SiteHealthStore.instance.recordSearch(
-              site.id,
-              ok: true,
-              items: 1,
-              elapsedMs: sw.elapsedMilliseconds,
-            );
-            if (hidden.remove(site.id)) changed = true;
-          } else {
-            SiteHealthStore.instance.recordSearch(
-              site.id,
-              ok: false,
-              items: 0,
-              elapsedMs: sw.elapsedMilliseconds,
-            );
-            final keepVisible =
-                site.id == 'hongguo' || SourceSite.isCustomId(site.id);
-            if (!keepVisible && hidden.add(site.id)) {
-              changed = true;
-            }
-          }
-        }));
       }
 
-      if (changed) {
-        await store.preferences.setString(
-          'hiddenSites',
-          jsonEncode(hidden.toList()),
-        );
-        store.refreshSiteRegistry();
+      // 2. 自动刷新所有已保存的订阅源（含默认订阅和用户手动导入的订阅）
+      final configs = List<TvBoxConfigRecord>.of(TvBoxConfigStore.configs);
+      for (final cfg in configs) {
+        if (cfg.url.trim().isEmpty || !cfg.url.trim().startsWith('http')) continue;
+        try {
+          final report = await importer
+              .refreshConfig(cfg.configId)
+              .timeout(const Duration(seconds: 35));
+          RuntimeLog.record('订阅更新', '订阅「${cfg.name}」自动更新完成：${report.summary}');
+        } catch (e) {
+          RuntimeLog.record('源/网络问题', '订阅「${cfg.name}」更新失败: $e');
+        }
       }
-      await store.preferences.setInt(_prefsLastCheckKey, nowMs);
-      debugPrint(
-        '[AutoSourceMaintenance] 自动源更新与巡检完成，当前可用源数量: ${allSources.length - hidden.length}',
-      );
+
+      store.refreshSiteRegistry();
+      await store.preferences.setInt(_prefsLastSyncKey, nowMs);
     } catch (_) {
     } finally {
       _running = false;
-    }
-  }
-
-  static Future<bool> _probeSingleSource(
-    AppRepository repository,
-    SourceSite site,
-  ) async {
-    try {
-      await repository
-          .sourceStatus(site.id)
-          .timeout(const Duration(seconds: 6));
-      return true;
-    } catch (_) {
-      return false;
     }
   }
 }
