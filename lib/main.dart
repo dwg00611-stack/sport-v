@@ -1,4 +1,3 @@
-import 'auto_source_maintenance.dart';
 import 'py_bridge.dart';
 import 'dart:io';
 import 'dart:async';
@@ -216,7 +215,7 @@ class _AppBootstrapState extends State<AppBootstrap>
       if (created != null) {
         unawaited(created.migrateLegacyThemeSettings());
         unawaited(created.repairImportedJsonListNames());
-        unawaited(AutoSourceMaintenance.syncSubscriptionsAtStartup(store: created, repository: repository));
+        unawaited(AutoSourceMaintenance.checkAtStartup(store: created, repository: repository));
       }
     } catch (failure) {
       if (mounted) {
@@ -238,7 +237,13 @@ class _AppBootstrapState extends State<AppBootstrap>
       return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.f5): () => unawaited(PyBridge.resetWinDaemon()),
-        const SingleActivator(LogicalKeyboardKey.f12): () {
+        const SingleActivator(LogicalKeyboardKey.f6): () {
+  final ctx = navigator.currentContext;
+  if (ctx != null && store != null) {
+    AutoSourceMaintenance.showCheckDialog(ctx, store: store!, repository: repository);
+  }
+},
+     const SingleActivator(LogicalKeyboardKey.f12): () {
           final ctx = navigator.currentContext;
           if (ctx == null) return;
           showDialog<void>(
