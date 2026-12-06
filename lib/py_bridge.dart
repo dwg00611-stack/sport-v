@@ -78,7 +78,7 @@ class PyBridge {
   static int _winReqId = 0;
   static final Map<int, Completer<String>> _winPending = {};
   static Future<bool>? _winStarting;
-
+  static int _consecutiveTimeouts = 0;
   @visibleForTesting
   static void clearTestStatus() { _statusCache = null; _statusCachedAt = null; _statusInflight = null; }
 
@@ -242,10 +242,16 @@ class PyBridge {
         RuntimeLog.record(RuntimeLog.diagnoseError(err), '[$shortName/$act] 失败 (${sw.elapsedMilliseconds}ms): $err');
         throw AppFailure('py 蜘蛛执行失败（步骤=$shortName/$act）：$err');
       }
+      _consecutiveTimeouts = 0;
       if (shortName.isNotEmpty) RuntimeLog.record('请求成功', '[$shortName/$act] 耗时 ${sw.elapsedMilliseconds}ms');
       return d['data'];
     } on TimeoutException {
       unawaited(dispose(path));
+      if (++_consecutiveTimeouts >= 4) {
+  _consecutiveTimeouts = 0;
+  RuntimeLog.record('系统自愈', '检测到连续超时，自动重置后台连接池');
+  unawaited(resetWinDaemon());
+}
       RuntimeLog.record('源/网络问题', '[$shortName/$act] 执行超时 (35秒)');
       throw AppFailure('py 蜘蛛执行超时（35秒）');
     } on PlatformException catch (e) {
