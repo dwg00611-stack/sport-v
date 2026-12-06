@@ -128,7 +128,6 @@ class AutoSourceMaintenance {
                 .timeout(const Duration(seconds: 30));
             await store.preferences.setString('$_prefsHashPrefix${cfg.configId}', newHash);
 
-            // 订阅更新后，重新开启该订阅旗下的所有站点（含之前因失效自动隐藏的）
             final updatedCfg = TvBoxConfigStore.configFor(cfg.configId);
             int reopened = 0;
             if (updatedCfg != null) {
@@ -161,12 +160,14 @@ class AutoSourceMaintenance {
           await Future.wait(batch.map((id) async {
             final site = allSiteMap[id]!;
             try {
-              await repository
-                  .loadCatalog(site: site, category: '', page: 1)
+              final cats = await repository
+                  .categories(site.id, force: true)
                   .timeout(const Duration(seconds: 6));
-              await store.setSiteVisible(site.id, true);
-              autoHidden.remove(site.id);
-              log('🟢 [已恢复并重新开启] ${site.name}');
+              if (cats.isNotEmpty) {
+                await store.setSiteVisible(site.id, true);
+                autoHidden.remove(site.id);
+                log('🟢 [已恢复并重新开启] ${site.name}');
+              }
             } catch (_) {}
           }));
         }
@@ -186,10 +187,11 @@ class AutoSourceMaintenance {
         await Future.wait(batch.map((site) async {
           final sw = Stopwatch()..start();
           try {
-            await repository
-                .loadCatalog(site: site, category: '', page: 1)
+            final cats = await repository
+                .categories(site.id, force: true)
                 .timeout(const Duration(seconds: 6));
             sw.stop();
+            if (cats.isEmpty) throw StateError('空分类');
             okCount++;
             log('🟢 [可用 ${sw.elapsedMilliseconds}ms] ${site.name}');
           } catch (_) {
