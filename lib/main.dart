@@ -464,3 +464,135 @@ class _DesktopQuickToolbarState extends State<_DesktopQuickToolbar> {
     );
   }
 }
+class MoyiApp extends StatefulWidget {
+  const MoyiApp({
+    super.key,
+    required this.repository,
+    this.store,
+    this.bootstrapError,
+    this.onRetry,
+    this.television = false,
+    this.version = appVersion,
+    this.navigatorKey,
+  });
+  final AppRepository repository;
+  final LocalStore? store;
+  final String? bootstrapError;
+  final VoidCallback? onRetry;
+  final bool television;
+  final String version;
+  final GlobalKey<NavigatorState>? navigatorKey;
+
+  @override
+  State<MoyiApp> createState() => _MoyiAppState();
+}
+
+class _MoyiAppState extends State<MoyiApp> {
+  DateTime? _bootShownAt;
+  bool _bootMinElapsed = false;
+  Timer? _bootTimer;
+
+  @override
+  void dispose() {
+    _bootTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: Listenable.merge([widget.store]),
+    builder: (_, __) => _application(),
+  );
+
+  bool get _bootVisible {
+    final store = widget.store;
+    if (store != null) {
+      return _bootShownAt != null && !_bootMinElapsed;
+    }
+    _bootShownAt ??= DateTime.now();
+    _bootTimer ??= Timer(xpBootMinDisplay, () {
+      if (mounted) setState(() => _bootMinElapsed = true);
+    });
+    return true;
+  }
+
+  Widget _application() {
+    final store = widget.store;
+    final config = AppThemeConfig.forTheme(
+      store?.appTheme ?? AppThemeMode.xpWindows,
+    );
+    appThemeNotifier.value = config.mode;
+    final themeData = config.toThemeData();
+    return MaterialApp(
+      navigatorKey: widget.navigatorKey,
+      navigatorObservers: [homeRouteObserver],
+      title: appName,
+      debugShowCheckedModeBanner: false,
+      locale: const Locale('zh', 'CN'),
+      supportedLocales: const [Locale('zh', 'CN')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      theme: themeData,
+      darkTheme: themeData,
+      themeMode: config.isDark ? ThemeMode.dark : ThemeMode.light,
+      builder: (context, child) {
+        final mode = store?.displayMode ?? 'auto';
+        final tv = mode == 'television' || mode == 'auto' && widget.television;
+        final theme = Theme.of(context);
+        return WebFetchHost(
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: AppTheme.systemBars(theme.brightness),
+            child: AppThemeBackground(
+              child: AppOrientationScope(
+                television: tv,
+                child: AppLayout(
+                  television: tv,
+                  version: widget.version,
+                  child: Theme(
+                    data: tv ? televisionTheme(theme) : theme,
+                    child: Shortcuts(
+                      shortcuts: const {
+                        SingleActivator(
+                          LogicalKeyboardKey.select,
+                          includeRepeats: false,
+                        ): ActivateIntent(),
+                        SingleActivator(
+                          LogicalKeyboardKey.gameButtonA,
+                          includeRepeats: false,
+                        ): ActivateIntent(),
+                        SingleActivator(LogicalKeyboardKey.goBack):
+                            DismissIntent(),
+                      },
+                      child: FocusTraversalGroup(
+                        child: child!,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      home: _bootVisible
+          ? XpBootScreen(
+              appName: appName,
+              video: const BootVideo(),
+              error: store == null ? widget.bootstrapError : null,
+              onRetry: widget.onRetry,
+            )
+          : store!.locked
+          ? ProfilesScreen(store: store, locked: true)
+          : ExternalPyImportListener(
+              store: store,
+              repository: widget.repository,
+              child: HomeScreen(
+                key: ValueKey(
+                  'profile-${store.profile.id}-${store.profileEpoch}',
+                ),
+                repository: widget.repository,
+                store: store,
+              ),
+            ),
+    );
+  }
+}
