@@ -234,235 +234,233 @@ class _AppBootstrapState extends State<AppBootstrap>
         home: const TamperScreen(),
       );
     }
-      return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.f5): () => unawaited(PyBridge.resetWinDaemon()),
-        const SingleActivator(LogicalKeyboardKey.f6): () {
-  final ctx = navigator.currentContext;
-  if (ctx != null && store != null) {
-    AutoSourceMaintenance.showCheckDialog(ctx, store: store!, repository: repository);
-  }
-},
-     const SingleActivator(LogicalKeyboardKey.f12): () {
-          final ctx = navigator.currentContext;
-          if (ctx == null) return;
-          showDialog<void>(
-            context: ctx,
-            builder: (dialogCtx) => AlertDialog(
-              title: Row(
-                children: [
-                  const Icon(Icons.bug_report_rounded),
-                  const SizedBox(width: 8),
-                  const Expanded(child: Text('运行诊断日志 (F12)')),
-                  TextButton(
-                    onPressed: () {
-                      Clipboard.setData(
-                        ClipboardData(text: RuntimeLog.entries.join('\n')),
-                      );
-                    },
-                    child: const Text('复制全部'),
-                  ),
-                  TextButton(
-                    onPressed: () => RuntimeLog.clear(),
-                    child: const Text('清空'),
-                  ),
-                ],
+        void triggerF5Reset() {
+      unawaited(PyBridge.resetWinDaemon());
+      final ctx = navigator.currentContext;
+      if (ctx != null) {
+        ScaffoldMessenger.of(ctx).showSnackBar(
+          const SnackBar(
+            content: Text('已重置后台爬虫连接池 (F5)'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+
+    void triggerF6Check() {
+      final ctx = navigator.currentContext;
+      if (ctx != null && store != null) {
+        AutoSourceMaintenance.showCheckDialog(
+          ctx,
+          store: store!,
+          repository: repository,
+        );
+      }
+    }
+
+    void triggerF12Log() {
+      final ctx = navigator.currentContext;
+      if (ctx == null) return;
+      showDialog<void>(
+        context: ctx,
+        builder: (dialogCtx) => AlertDialog(
+          title: Row(
+            children: [
+              const Icon(Icons.bug_report_rounded),
+              const SizedBox(width: 8),
+              const Expanded(child: Text('运行诊断日志 (F12)')),
+              TextButton(
+                onPressed: () {
+                  Clipboard.setData(
+                    ClipboardData(text: RuntimeLog.entries.join('\n')),
+                  );
+                },
+                child: const Text('复制全部'),
               ),
-              content: SizedBox(
-                width: 720,
-                height: 460,
-                child: ValueListenableBuilder<int>(
-                  valueListenable: RuntimeLog.revision,
-                  builder: (_, __, ___) {
-                    final items = RuntimeLog.entries.reversed.toList();
-                    if (items.isEmpty) {
-                      return const Center(child: Text('暂无运行日志，请先打开或切换任意站源'));
-                    }
-                    return ListView.separated(
-                      itemCount: items.length,
-                      separatorBuilder: (_, __) => const Divider(height: 8),
-                      itemBuilder: (_, i) {
-                        final line = items[i];
-                        final isErr = line.contains('问题]') || line.contains('异常]');
-                        return SelectableText(
-                          line,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontFamily: 'Consolas',
-                            color: isErr ? Colors.redAccent : null,
-                          ),
-                        );
-                      },
+              TextButton(
+                onPressed: () => RuntimeLog.clear(),
+                child: const Text('清空'),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 720,
+            height: 460,
+            child: ValueListenableBuilder<int>(
+              valueListenable: RuntimeLog.revision,
+              builder: (_, __, ___) {
+                final items = RuntimeLog.entries.reversed.toList();
+                if (items.isEmpty) {
+                  return const Center(child: Text('暂无运行日志，请先打开或切换任意站源'));
+                }
+                return ListView.separated(
+                  itemCount: items.length,
+                  separatorBuilder: (_, __) => const Divider(height: 8),
+                  itemBuilder: (_, i) {
+                    final line = items[i];
+                    final isErr = line.contains('问题]') || line.contains('异常]');
+                    return SelectableText(
+                      line,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontFamily: 'Consolas',
+                        color: isErr ? Colors.redAccent : null,
+                      ),
                     );
                   },
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogCtx).pop(),
-                  child: const Text('关闭'),
-                ),
-              ],
+                );
+              },
             ),
-          );
-        },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.f5): triggerF5Reset,
+        const SingleActivator(LogicalKeyboardKey.f6): triggerF6Check,
+        const SingleActivator(LogicalKeyboardKey.f12): triggerF12Log,
       },
-      child: MoyiApp(
-        repository: repository,
-        store: store,
-        bootstrapError: error?.toString(),
-        onRetry: _initialize,
-        television: device.television,
-        version: device.version,
-        navigatorKey: navigator,
+      child: Directionality(
+        textDirection: TextDirection.ltr,
+        child: Stack(
+          children: [
+            MoyiApp(
+              repository: repository,
+              store: store,
+              bootstrapError: error?.toString(),
+              onRetry: _initialize,
+              television: device.television,
+              version: device.version,
+              navigatorKey: navigator,
+            ),
+            if (Platform.isWindows)
+              _DesktopQuickToolbar(
+                onReset: triggerF5Reset,
+                onCheck: triggerF6Check,
+                onLog: triggerF12Log,
+              ),
+          ],
+        ),
       ),
     );
-
   }
 }
 
-class MoyiApp extends StatefulWidget {
-  const MoyiApp({
-    super.key,
-    required this.repository,
-    this.store,
-    this.bootstrapError,
-    this.onRetry,
-    this.television = false,
-    this.version = appVersion,
-    this.navigatorKey,
+class _DesktopQuickToolbar extends StatefulWidget {
+  const _DesktopQuickToolbar({
+    required this.onReset,
+    required this.onCheck,
+    required this.onLog,
   });
-  final AppRepository repository;
-  final LocalStore? store;
-  final String? bootstrapError;
-  final VoidCallback? onRetry;
-  final bool television;
-  final String version;
-  final GlobalKey<NavigatorState>? navigatorKey;
+
+  final VoidCallback onReset;
+  final VoidCallback onCheck;
+  final VoidCallback onLog;
 
   @override
-  State<MoyiApp> createState() => _MoyiAppState();
+  State<_DesktopQuickToolbar> createState() => _DesktopQuickToolbarState();
 }
 
-class _MoyiAppState extends State<MoyiApp> {
-  /// 启动屏首次出现的时间（只在首建 store 为空的冷启动里记）；
-  /// 首建即有 store（测试与热启动路径）时保持 null，启动屏永不出现。
-  DateTime? _bootShownAt;
-  bool _bootMinElapsed = false;
-  Timer? _bootTimer;
+class _DesktopQuickToolbarState extends State<_DesktopQuickToolbar> {
+  bool _expanded = true;
 
   @override
-  void dispose() {
-    _bootTimer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: Listenable.merge([widget.store]),
-    builder: (_, _) => _application(),
-  );
-
-  /// 启动屏是否可见：store 为空时一直可见；store 就绪后，若冷启动
-  /// 里启动屏出现过且最短时长未到，继续显示到最短时长（初始化在
-  /// 后台继续，绝不阻塞；取初始化完成与最短时间两者较晚者消失）。
-  /// 出错时 store 仍为空，直接显示出错分支，不受门控牵制。
-  bool get _bootVisible {
-    final store = widget.store;
-    if (store != null) {
-      return _bootShownAt != null && !_bootMinElapsed;
-    }
-    _bootShownAt ??= DateTime.now();
-    _bootTimer ??= Timer(xpBootMinDisplay, () {
-      if (mounted) setState(() => _bootMinElapsed = true);
-    });
-    return true;
-  }
-
-  Widget _application() {
-    // 当前全局主题（14 套之一）：配色与亮暗全由主题自身决定；
-    // 同步给全局通知器，抽屉、内容区等深层组件据此决定是否走霓虹视觉。
-    final store = widget.store;
-    final config = AppThemeConfig.forTheme(
-      store?.appTheme ?? AppThemeMode.xpWindows,
-    );
-    appThemeNotifier.value = config.mode;
-    final themeData = config.toThemeData();
-    return MaterialApp(
-      navigatorKey: widget.navigatorKey,
-      navigatorObservers: [homeRouteObserver],
-      title: appName,
-      debugShowCheckedModeBanner: false,
-      locale: const Locale('zh', 'CN'),
-      supportedLocales: const [Locale('zh', 'CN')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      theme: themeData,
-      darkTheme: themeData,
-      themeMode: config.isDark ? ThemeMode.dark : ThemeMode.light,
-      builder: (context, child) {
-        final mode = store?.displayMode ?? 'auto';
-        final tv = mode == 'television' || mode == 'auto' && widget.television;
-        final theme = Theme.of(context);
-        // WebFetchHost：全壳共用隐藏浏览器取数服务的根槽位（懒挂载，
-        // 无取数任务时不占任何控件/内存），py/JS 源的 webFetch 声明
-        // 由它执行。见 web_fetch_service.dart。
-        return WebFetchHost(
-          child: AnnotatedRegion<SystemUiOverlayStyle>(
-          value: AppTheme.systemBars(theme.brightness),
-          child: AppThemeBackground(
-            child: AppOrientationScope(
-              television: tv,
-              child: AppLayout(
-                television: tv,
-                version: widget.version,
-                child: Theme(
-                  data: tv ? televisionTheme(theme) : theme,
-                  child: Shortcuts(
-                    shortcuts: const {
-                      SingleActivator(
-                        LogicalKeyboardKey.select,
-                        includeRepeats: false,
-                      ): ActivateIntent(),
-                      SingleActivator(
-                        LogicalKeyboardKey.gameButtonA,
-                        includeRepeats: false,
-                      ): ActivateIntent(),
-                      SingleActivator(LogicalKeyboardKey.goBack):
-                          DismissIntent(),
-                    },
-                    child: FocusTraversalGroup(
-                      child: child!,
+  Widget build(BuildContext context) {
+    return Positioned(
+      right: 14,
+      bottom: 74,
+      child: Material(
+        color: Colors.transparent,
+        child: _expanded
+            ? Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.2),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _btn(Icons.refresh_rounded, 'F5 重置', widget.onReset),
+                    const SizedBox(width: 6),
+                    _btn(Icons.auto_fix_high_rounded, 'F6 测源', widget.onCheck),
+                    const SizedBox(width: 6),
+                    _btn(Icons.bug_report_rounded, 'F12 日志', widget.onLog),
+                    const SizedBox(width: 4),
+                    InkWell(
+                      onTap: () => setState(() => _expanded = false),
+                      borderRadius: BorderRadius.circular(14),
+                      child: const Padding(
+                        padding: EdgeInsets.all(4),
+                        child: Icon(
+                          Icons.keyboard_arrow_right_rounded,
+                          color: Colors.white70,
+                          size: 18,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            : InkWell(
+                onTap: () => setState(() => _expanded = true),
+                borderRadius: BorderRadius.circular(20),
+                child: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.6),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.2),
+                    ),
+                  ),
+                  child: const Tooltip(
+                    message: '展开快捷工具栏 (F5 / F6 / F12)',
+                    child: Icon(
+                      Icons.keyboard_rounded,
+                      color: Colors.white70,
+                      size: 18,
                     ),
                   ),
                 ),
               ),
-            ),
-          ),
-          ),
-        );
-      },
-      home: _bootVisible
-          ? XpBootScreen(
-              appName: appName,
-              video: const BootVideo(),
-              // store 已就绪时门控只是补足最短时长，初始化已成功，
-              // 不显示已过期的错误文案。
-              error: store == null ? widget.bootstrapError : null,
-              onRetry: widget.onRetry,
-            )
-          : store!.locked
-          ? ProfilesScreen(store: store, locked: true)
-          : ExternalPyImportListener(
-              store: store,
-              repository: widget.repository,
-              child: HomeScreen(
-                key: ValueKey(
-                  'profile-${store.profile.id}-${store.profileEpoch}',
-                ),
-                repository: widget.repository,
-                store: store,
+      ),
+    );
+  }
+
+  Widget _btn(IconData icon, String label, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: Colors.white, size: 15),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
               ),
             ),
+          ],
+        ),
+      ),
     );
   }
 }
