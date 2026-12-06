@@ -3523,9 +3523,7 @@ class _HomeScreenState extends State<HomeScreen>
         builder: (context, constraints) {
           final television = AppLayout.isTelevision(context);
           final glass = glassDesign(context);
-          final desktop =
-              Theme.of(context).platform != TargetPlatform.iOS &&
-              constraints.maxWidth >= 840;
+         const desktop = false;
           // Win7 / XP 主题手机端：首页外壳换成桌面 + 窗口管理器 +
           // 任务栏，霓虹胶囊栏整个不出现；电视与宽屏桌面布局不受影响。
           // 两套桌面主题共用同一套窗口管理器，只换外观件。
