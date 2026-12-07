@@ -32,7 +32,7 @@ dependencies:
   wakelock_plus: ^1.8.0
   webview_flutter: ^4.14.1
   webview_flutter_android: ^4.14.1
-  webview_win_floating: ^3.0.3
+  webview_windows: ^0.4.0
   enough_convert: ^1.7.1
   flutter_tts: ^4.2.5
   html: ^0.15.0
