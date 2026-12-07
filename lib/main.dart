@@ -8,7 +8,6 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
-import 'package:webview_win_floating/webview_win_floating.dart';
 
 import 'core_bridge.dart';
 import 'web_fetch_host.dart';
@@ -67,8 +66,7 @@ Future<void> main(List<String> arguments) async {
   }
     if (Platform.isWindows) {
     await windowManager.ensureInitialized();
-    WindowsWebViewPlatform.registerWith();
-  }
+      }
   MediaKit.ensureInitialized();
 
   VideoEnhancementAssets.registerLicenses();
