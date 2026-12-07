@@ -299,6 +299,380 @@ class _MiniAppHostPageState extends State<MiniAppHostPage> {
         });
         return;
       }
-
-      final controller = WebViewController()
+ final controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setBackgroundColor(Colors.transparent)
+        ..setNavigationDelegate(
+          NavigationDelegate(
+            onNavigationRequest: (request) => _decideNavigation(request.url),
+            onPageStarted: (_) {
+              unawaited(_injectSdk());
+            },
+            onPageFinished: (_) async {
+              if (!mounted) return;
+              setState(() => _loading = false);
+              await _injectSdk();
+              await bridge.emit('app.show');
+            },
+            onWebResourceError: (error) {
+              debugPrint('小程序页面资源错误：${error.description}');
+            },
+          ),
+        )
+        ..loadRequest(Uri.parse(instance.server.entryUrl()));
+      if (!mounted) return;
+      setState(() {
+        _instance = instance;
+        _controller = controller;
+        _error = null;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = error.toString();
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  Future<bool> _openPlayer(MiniAppPlayTarget target) async {
+    if (!mounted) return false;
+    var url = target.url;
+    if (target.isSniff) {
+      final found = await _sniffPlayTarget(target);
+      if (found == null || found.isEmpty) {
+        if (_sniffTimedOut && mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('无法获取播放链接：嗅探超时，请稍后重试')),
+          );
+        }
+        return false;
+      }
+      url = found;
+    }
+    if (!mounted) return false;
+    final controller = _playerController;
+    if (controller != null &&
+        _inline != null &&
+        controller.onDeliver != null) {
+      controller.deliver(
+        url: url,
+        title: target.title,
+        index: 0,
+        headers: target.headers,
+      );
+      _playerState = <String, dynamic>{
+        'opened': true,
+        'url': url,
+        'title': target.title,
+        'playing': false,
+        'positionMs': 0,
+        'durationMs': 0,
+      };
+      setState(() {
+        _inline = _InlinePlay(
+          url: url,
+          title: target.title,
+          headers: target.headers,
+        );
+        _inlineAspectRatio = 16 / 9;
+      });
+      return true;
+    }
+    final next = HaikuoPlayerController();
+    _playerController = next;
+    _playerState = <String, dynamic>{
+      'opened': true,
+      'url': url,
+      'title': target.title,
+      'playing': false,
+      'positionMs': 0,
+      'durationMs': 0,
+    };
+    setState(() {
+      _playerSession++;
+      _inline = _InlinePlay(
+        url: url,
+        title: target.title,
+        headers: target.headers,
+      );
+      _inlineFullscreen = false;
+      _inlineAspectRatio = 16 / 9;
+    });
+    return true;
+  }
+
+  void _closeInlinePlayer() {
+    final inline = _inline;
+    if (inline == null) return;
+    _playerController = null;
+    if (!mounted) return;
+    setState(() {
+      _inline = null;
+      _inlineFullscreen = false;
+    });
+    _playerState = const {'opened': false};
+    unawaited(_bridge?.emit('player.close', {'url': inline.url}));
+  }
+
+  Future<String?> _sniffPlayTarget(MiniAppPlayTarget target) async {
+    _sniffTimedOut = false;
+    final completer = Completer<String?>();
+    var active = true;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => SniffWebViewPage(
+          pageUrl: target.url,
+          headers: target.headers,
+          autoPlay: true,
+          onMediaFound: (found) {
+            if (!completer.isCompleted) completer.complete(found);
+            if (active && mounted) {
+              active = false;
+              Navigator.pop(context);
+            }
+          },
+          validateCandidate: sniffCandidateValidator(
+            headers: target.headers,
+          ),
+          sniffTimeout: sniffFallbackTimeout,
+          onSniffTimeout: () {
+            _sniffTimedOut = true;
+            if (!completer.isCompleted) completer.complete(null);
+            if (active && mounted) {
+              active = false;
+              Navigator.pop(context);
+            }
+          },
+        ),
+      ),
+    );
+    active = false;
+    if (!completer.isCompleted) completer.complete(null);
+    return completer.future;
+  }
+
+  Future<NavigationDecision> _decideNavigation(String url) async {
+    if (url.startsWith('miniapp://')) {
+      final rest = url.substring('miniapp://'.length);
+      final appId = rest.split('/').first;
+      if (appId.isNotEmpty) {
+        final base = await widget.runtime.resolveUrl(appId);
+        if (!mounted) return NavigationDecision.prevent;
+        if (base == null) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('目标小程序未安装')),
+          );
+          return NavigationDecision.prevent;
+        }
+        final installed = await widget.runtime.store.listInstalled();
+        final target = installed.where((e) => e.appId == appId).firstOrNull;
+        if (target != null && mounted) {
+          await Navigator.push<void>(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => MiniAppHostPage(
+                manifest: target,
+                runtime: widget.runtime,
+                settings: widget.settings,
+              ),
+            ),
+          );
+        }
+      }
+      return NavigationDecision.prevent;
+    }
+    if (widget.settings.adFilter && miniAppShouldBlockUrl(url)) {
+      return NavigationDecision.prevent;
+    }
+    return NavigationDecision.navigate;
+  }
+
+  Future<void> _injectSdk() async {
+    if (Platform.isWindows) {
+      final winCtrl = _winController;
+      if (winCtrl == null) return;
+      try {
+        await winCtrl.executeScript(MiniAppSdkScript.script);
+      } catch (_) {}
+      return;
+    }
+    final controller = _controller;
+    if (controller == null) return;
+    try {
+      await controller.runJavaScript(MiniAppSdkScript.script);
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    final winController = _winController;
+    final hasWebView =
+        Platform.isWindows ? winController != null : controller != null;
+    return PopScope(
+      canPop: _inline == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_inlineFullscreen) {
+          setState(() => _inlineFullscreen = false);
+          return;
+        }
+        _closeInlinePlayer();
+      },
+      child: Scaffold(
+        appBar: _inlineFullscreen
+            ? null
+            : AppBar(
+                title: Text(widget.manifest.name),
+                actions: [
+                  IconButton(
+                    icon: const Icon(Icons.refresh_rounded),
+                    tooltip: '刷新',
+                    onPressed: !hasWebView
+                        ? null
+                        : () {
+                            if (Platform.isWindows) {
+                              unawaited(winController!.reload());
+                            } else {
+                              unawaited(controller!.reload());
+                            }
+                          },
+                  ),
+                ],
+              ),
+        body: _buildBody(controller, winController),
+      ),
+    );
+  }
+
+  Widget _buildBody(
+    WebViewController? controller,
+    win_webview.WebviewController? winController,
+  ) {
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.error_outline_rounded, size: 48),
+              const SizedBox(height: 12),
+              const Text('小程序启动失败'),
+              const SizedBox(height: 8),
+              Text(_error!, textAlign: TextAlign.center),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () {
+                  setState(() {
+                    _error = null;
+                    _loading = true;
+                  });
+                  _start();
+                },
+                child: const Text('重试'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (Platform.isWindows ? winController == null : controller == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final Widget webView;
+    if (Platform.isWindows) {
+      webView = win_webview.Webview(winController!);
+    } else if (defaultTargetPlatform == TargetPlatform.android) {
+      webView = WebViewWidget.fromPlatformCreationParams(
+        params: android_webview.AndroidWebViewWidgetCreationParams(
+          controller: controller!.platform,
+          displayWithHybridComposition:
+              widget.settings.hybridComposition,
+        ),
+      );
+    } else {
+      webView = WebViewWidget(controller: controller!);
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final inline = _inline;
+        return Column(
+          children: [
+            SizedBox(
+              height: inline == null
+                  ? 0
+                  : _inlineFullscreen
+                  ? constraints.maxHeight
+                  : haikuoSlotHeight(
+                      aspectRatio: _inlineAspectRatio,
+                      maxWidth: constraints.maxWidth,
+                      maxHeight: constraints.maxHeight,
+                    ),
+              child: inline == null
+                  ? null
+                  : HaikuoPlayerView(
+                      key: ValueKey<int>(_playerSession),
+                      url: inline.url,
+                      title: inline.title,
+                      controller: _playerController,
+                      headers: inline.headers,
+                      onStateChange: (state) {
+                        _playerState = Map<String, dynamic>.from(state);
+          unawaited(
+                          _bridge?.emit('player.stateChange', _playerState),
+                        );
+                      },
+                      fullscreen: _inlineFullscreen,
+                      onFullscreenChanged: (value) =>
+                          setState(() => _inlineFullscreen = value),
+                      onClose: _closeInlinePlayer,
+                      onAspectRatioChanged: (ratio) =>
+                          setState(() => _inlineAspectRatio = ratio),
+                      playerFactory: widget.playerFactory,
+                      videoBuilder: widget.videoBuilder,
+                    ),
+            ),
+            Expanded(
+              child: Stack(
+                children: [
+                  webView,
+                  if (_loading)
+                    const Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: LinearProgressIndicator(),
+                    ),
+                  if (_showLoadingOverlay)
+                    Container(
+                      color: Colors.black45,
+                      alignment: Alignment.center,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const CircularProgressIndicator(
+                            color: Colors.white,
+                          ),
+                          if (_loadingMessage.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            Text(
+                              _loadingMessage,
+                              style: const TextStyle(color: Colors.white),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
