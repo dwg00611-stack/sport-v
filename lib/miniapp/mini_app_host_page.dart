@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart'
     as android_webview;
+import 'package:webview_windows/webview_windows.dart' as win_webview;
 
 import '../core_bridge.dart';
 import 'mini_app_ad_filter.dart';
@@ -72,6 +74,7 @@ class MiniAppHostPage extends StatefulWidget {
 
 class _MiniAppHostPageState extends State<MiniAppHostPage> {
   WebViewController? _controller;
+  win_webview.WebviewController? _winController;
   MiniAppInstance? _instance;
   MiniAppBridge? _bridge;
   Map<String, dynamic> _playerState = const {'opened': false};
@@ -104,6 +107,7 @@ class _MiniAppHostPageState extends State<MiniAppHostPage> {
 
   @override
   void dispose() {
+    _winController?.dispose();
     widget.runtime.markBackground(widget.manifest.appId);
     super.dispose();
   }
@@ -133,6 +137,13 @@ class _MiniAppHostPageState extends State<MiniAppHostPage> {
         launchOptions: widget.launchOptions,
         callbacks: MiniAppBridgeCallbacks(
           evaluateJavascript: (js) async {
+            if (Platform.isWindows) {
+              final winCtrl = _winController;
+              if (winCtrl != null) {
+                await winCtrl.executeScript(js);
+              }
+              return;
+            }
             final controller = _controller;
             if (controller != null) {
               await controller.runJavaScript(js);
@@ -194,13 +205,30 @@ class _MiniAppHostPageState extends State<MiniAppHostPage> {
             return result ?? -1;
           },
           navigateTo: (path) async {
-            final controller = _controller;
             final base = _instance?.baseUrl;
-            if (controller == null || base == null) return;
+            if (base == null) return;
             final clean = path.startsWith('/') ? path.substring(1) : path;
+            if (Platform.isWindows) {
+              final winCtrl = _winController;
+              if (winCtrl != null) {
+                await winCtrl.loadUrl('$base/$clean');
+              }
+              return;
+            }
+            final controller = _controller;
+            if (controller == null) return;
             await controller.loadRequest(Uri.parse('$base/$clean'));
           },
           navigateBack: () async {
+            if (Platform.isWindows) {
+              final winCtrl = _winController;
+              if (winCtrl != null) {
+                await winCtrl.goBack();
+              } else if (mounted) {
+                Navigator.pop(context);
+              }
+              return;
+            }
             final controller = _controller;
             if (controller == null) return;
             if (await controller.canGoBack()) {
@@ -243,381 +271,34 @@ class _MiniAppHostPageState extends State<MiniAppHostPage> {
         ),
       );
       _bridge = bridge;
-      final controller = WebViewController()
-        ..setJavaScriptMode(JavaScriptMode.unrestricted)
-        ..setBackgroundColor(Colors.transparent)
-        ..addJavaScriptChannel(
-          MiniAppSdkScript.channelName,
-          onMessageReceived: (message) {
-            unawaited(bridge.handleChannelMessage(message.message));
-          },
-        )
-        ..setNavigationDelegate(
-          NavigationDelegate(
-            onNavigationRequest: (request) => _decideNavigation(request.url),
-            onPageStarted: (_) {
-              unawaited(_injectSdk());
-            },
-            onPageFinished: (_) async {
-              if (!mounted) return;
-              setState(() => _loading = false);
-              await _injectSdk();
-              await bridge.emit('app.show');
-            },
-            onWebResourceError: (error) {
-              debugPrint('小程序页面资源错误：${error.description}');
-            },
-          ),
-        )
-        ..loadRequest(Uri.parse(instance.server.entryUrl()));
-      if (!mounted) return;
-      setState(() {
-        _instance = instance;
-        _controller = controller;
-        _error = null;
-      });
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _error = error.toString();
-          _loading = false;
-        });
-      }
-    }
-  }
 
-  /// 播放器桥的宿主实现：直链直接内嵌播；网页/解析线路先过
-  /// 嗅探页找到流，回到本页内嵌播。内嵌播放器与海阔共用同一套
-  /// 控件层（HaikuoPlayerView），详情页保持可见可滑，不跳页。
-  /// 已在播时新的 player.open（选集/清晰度切换）经控制器递送换源，
-  /// 不重建视图、不重载详情页。返回 true 表示确实打开了播放器；
-  /// 嗅探页被用户取消时返回 false。
-  Future<bool> _openPlayer(MiniAppPlayTarget target) async {
-    if (!mounted) return false;
-    var url = target.url;
-    if (target.isSniff) {
-      final found = await _sniffPlayTarget(target);
-      if (found == null || found.isEmpty) {
-        if (_sniffTimedOut && mounted) {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            const SnackBar(content: Text('无法获取播放链接：嗅探超时，请稍后重试')),
-          );
-        }
-        return false;
-      }
-      url = found;
-    }
-    if (!mounted) return false;
-    final controller = _playerController;
-    if (controller != null &&
-        _inline != null &&
-        controller.onDeliver != null) {
-      // 内嵌播放器已就绪：递送换源。快照先同步新地址，视图的
-      // onStateChange 随后会按真实进度刷新。
-      controller.deliver(
-        url: url,
-        title: target.title,
-        index: 0,
-        headers: target.headers,
-      );
-      _playerState = <String, dynamic>{
-        'opened': true,
-        'url': url,
-        'title': target.title,
-        'playing': false,
-        'positionMs': 0,
-        'durationMs': 0,
-      };
-      setState(() {
-        _inline = _InlinePlay(
-          url: url,
-          title: target.title,
-          headers: target.headers,
+      if (Platform.isWindows) {
+        final winCtrl = win_webview.WebviewController();
+        await winCtrl.initialize();
+        await winCtrl.setBackgroundColor(Colors.transparent);
+        await winCtrl.setPopupWindowPolicy(
+          win_webview.WebviewPopupWindowPolicy.deny,
         );
-        // 新视频宽高比未知：先回 16:9，videoParams 到达后再按实调。
-        _inlineAspectRatio = 16 / 9;
-      });
-      return true;
-    }
-    final next = HaikuoPlayerController();
-    _playerController = next;
-    _playerState = <String, dynamic>{
-      'opened': true,
-      'url': url,
-      'title': target.title,
-      'playing': false,
-      'positionMs': 0,
-      'durationMs': 0,
-    };
-    setState(() {
-      _playerSession++;
-      _inline = _InlinePlay(
-        url: url,
-        title: target.title,
-        headers: target.headers,
-      );
-      _inlineFullscreen = false;
-      _inlineAspectRatio = 16 / 9;
-    });
-    return true;
-  }
-
-  /// 关闭内嵌播放器：播放器区收起、详情页恢复整页；桥事件
-  /// player.close 与状态快照与旧的推页行为保持一致。
-  void _closeInlinePlayer() {
-    final inline = _inline;
-    if (inline == null) return;
-    _playerController = null;
-    if (!mounted) return;
-    setState(() {
-      _inline = null;
-      _inlineFullscreen = false;
-    });
-    _playerState = const {'opened': false};
-    unawaited(_bridge?.emit('player.close', {'url': inline.url}));
-  }
-
-  /// 嗅探页找流：自动播放模式，候选先过轻验、验活的第一个回填
-  /// 并关页；用户直接返回则回 null（不播、不报错）；嗅探超时
-  /// 同样回 null，但置 [_sniffTimedOut]，由调用方如实提示。
-  Future<String?> _sniffPlayTarget(MiniAppPlayTarget target) async {
-    _sniffTimedOut = false;
-    final completer = Completer<String?>();
-    var active = true;
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute<void>(
-        builder: (_) => SniffWebViewPage(
-          pageUrl: target.url,
-          headers: target.headers,
-          autoPlay: true,
-          onMediaFound: (found) {
-            if (!completer.isCompleted) completer.complete(found);
-            if (active && mounted) {
-              active = false;
-              Navigator.pop(context);
-            }
-          },
-          validateCandidate: sniffCandidateValidator(
-            headers: target.headers,
-          ),
-          sniffTimeout: sniffFallbackTimeout,
-          onSniffTimeout: () {
-            _sniffTimedOut = true;
-            if (!completer.isCompleted) completer.complete(null);
-            if (active && mounted) {
-              active = false;
-              Navigator.pop(context);
-            }
-          },
-        ),
-      ),
-    );
-    active = false;
-    if (!completer.isCompleted) completer.complete(null);
-    return completer.future;
-  }
-
-  Future<NavigationDecision> _decideNavigation(String url) async {
-    if (url.startsWith('miniapp://')) {
-      final rest = url.substring('miniapp://'.length);
-      final appId = rest.split('/').first;
-      if (appId.isNotEmpty) {
-        final base = await widget.runtime.resolveUrl(appId);
-        if (!mounted) return NavigationDecision.prevent;
-        if (base == null) {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            const SnackBar(content: Text('目标小程序未安装')),
-          );
-          return NavigationDecision.prevent;
-        }
-        final installed = await widget.runtime.store.listInstalled();
-        final target = installed.where((e) => e.appId == appId).firstOrNull;
-        if (target != null && mounted) {
-          await Navigator.push<void>(
-            context,
-            MaterialPageRoute<void>(
-              builder: (_) => MiniAppHostPage(
-                manifest: target,
-                runtime: widget.runtime,
-                settings: widget.settings,
-              ),
-            ),
-          );
-        }
-      }
-      return NavigationDecision.prevent;
-    }
-    if (widget.settings.adFilter && miniAppShouldBlockUrl(url)) {
-      return NavigationDecision.prevent;
-    }
-    return NavigationDecision.navigate;
-  }
-
-  Future<void> _injectSdk() async {
-    final controller = _controller;
-    if (controller == null) return;
-    try {
-      await controller.runJavaScript(MiniAppSdkScript.script);
-    } catch (_) {}
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final controller = _controller;
-    return PopScope(
-      // 内嵌播放器开着时返回键先关播放器（全屏时先退全屏），
-      // 播放器关了再返回才退出小程序，不一次返回丢详情页。
-      canPop: _inline == null,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        if (_inlineFullscreen) {
-          setState(() => _inlineFullscreen = false);
+        winCtrl.loadingState.listen((state) async {
+          if (state == win_webview.LoadingState.navigationCompleted) {
+            if (!mounted) return;
+            setState(() => _loading = false);
+            await _injectSdk();
+            await bridge.emit('app.show');
+          }
+        });
+        await winCtrl.loadUrl(instance.server.entryUrl());
+        if (!mounted) {
+          winCtrl.dispose();
           return;
         }
-        _closeInlinePlayer();
-      },
-      child: Scaffold(
-        // 内嵌全屏时顶栏连占位高度一起藏掉，播放器真正占满屏幕。
-        appBar: _inlineFullscreen
-            ? null
-            : AppBar(
-                title: Text(widget.manifest.name),
-                actions: [
-                  IconButton(
-                    icon: const Icon(Icons.refresh_rounded),
-                    tooltip: '刷新',
-                    onPressed: controller == null
-                        ? null
-                        : () => unawaited(controller.reload()),
-                  ),
-                ],
-              ),
-        body: _buildBody(controller),
-      ),
-    );
-  }
+        setState(() {
+          _instance = instance;
+          _winController = winCtrl;
+          _error = null;
+        });
+        return;
+      }
 
-  Widget _buildBody(WebViewController? controller) {
-    if (_error != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.error_outline_rounded, size: 48),
-              const SizedBox(height: 12),
-              const Text('小程序启动失败'),
-              const SizedBox(height: 8),
-              Text(_error!, textAlign: TextAlign.center),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: () {
-                  setState(() {
-                    _error = null;
-                    _loading = true;
-                  });
-                  _start();
-                },
-                child: const Text('重试'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    if (controller == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    final webView = defaultTargetPlatform == TargetPlatform.android
-        ? WebViewWidget.fromPlatformCreationParams(
-            params: android_webview.AndroidWebViewWidgetCreationParams(
-              controller: controller.platform,
-              displayWithHybridComposition:
-                  widget.settings.hybridComposition,
-            ),
-          )
-        : WebViewWidget(controller: controller);
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final inline = _inline;
-        return Column(
-          children: [
-            // 播放器槽位始终在树里（未播放时高度为 0），保证
-            // WebView 的树位置不变，切入切出内嵌播放不重载页面。
-            SizedBox(
-              height: inline == null
-                  ? 0
-                  : _inlineFullscreen
-                  ? constraints.maxHeight
-                  : haikuoSlotHeight(
-                      aspectRatio: _inlineAspectRatio,
-                      maxWidth: constraints.maxWidth,
-                      maxHeight: constraints.maxHeight,
-                    ),
-              child: inline == null
-                  ? null
-                  : HaikuoPlayerView(
-                      key: ValueKey<int>(_playerSession),
-                      url: inline.url,
-                      title: inline.title,
-                      controller: _playerController,
-                      headers: inline.headers,
-                      onStateChange: (state) {
-                        _playerState = Map<String, dynamic>.from(state);
-                        unawaited(
-                          _bridge?.emit('player.stateChange', _playerState),
-                        );
-                      },
-                      fullscreen: _inlineFullscreen,
-                      onFullscreenChanged: (value) =>
-                          setState(() => _inlineFullscreen = value),
-                      // 播放器内返回键即关闭入口：停播收起、详情页恢复整页。
-                      onClose: _closeInlinePlayer,
-                      onAspectRatioChanged: (ratio) =>
-                          setState(() => _inlineAspectRatio = ratio),
-                      playerFactory: widget.playerFactory,
-                      videoBuilder: widget.videoBuilder,
-                    ),
-            ),
-            Expanded(
-              child: Stack(
-                children: [
-                  webView,
-                  if (_loading)
-                    const Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: LinearProgressIndicator(),
-                    ),
-                  if (_showLoadingOverlay)
-                    Container(
-                      color: Colors.black45,
-                      alignment: Alignment.center,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const CircularProgressIndicator(
-                            color: Colors.white,
-                          ),
-                          if (_loadingMessage.isNotEmpty) ...[
-                            const SizedBox(height: 12),
-                            Text(
-                              _loadingMessage,
-                              style: const TextStyle(color: Colors.white),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
+      final controller = WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
