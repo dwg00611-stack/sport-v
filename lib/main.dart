@@ -1,3 +1,4 @@
+import 'win_webview_adapter.dart';
 import 'py_bridge.dart';
 import 'dart:io';
 import 'dart:async';
@@ -64,9 +65,10 @@ Future<void> main(List<String> arguments) async {
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setSystemUIOverlayStyle(AppTheme.systemBars(Brightness.dark));
   }
-    if (Platform.isWindows) {
+  if (Platform.isWindows) {
     await windowManager.ensureInitialized();
-      }
+    WindowsTextureWebViewPlatform.registerWith();
+  }
   MediaKit.ensureInitialized();
 
   VideoEnhancementAssets.registerLicenses();
