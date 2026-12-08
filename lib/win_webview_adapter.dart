@@ -105,6 +105,7 @@ class WindowsTextureWebViewController extends PlatformWebViewController {
 
   Future<void> _init() async {
     await _win.initialize();
+    await _win.setBackgroundColor(Colors.white);
     await _win.setPopupWindowPolicy(win.WebviewPopupWindowPolicy.deny);
     _win.url.listen((url) {
       _currentUrl = url;
@@ -227,12 +228,22 @@ window.$name = window.$name || {
     return res ?? '';
   }
 
-  @override
+ @override
   Future<void> addJavaScriptChannel(
     JavaScriptChannelParams javaScriptChannelParams,
   ) async {
-    _channels[javaScriptChannelParams.name] = javaScriptChannelParams;
+    final name = javaScriptChannelParams.name;
+    _channels[name] = javaScriptChannelParams;
     await _ready;
+    await _win.addScriptToExecuteOnDocumentCreated('''
+window.$name = window.$name || {
+  postMessage: function(msg) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage({ __flutter_channel: "$name", message: String(msg) });
+    }
+  }
+};
+''');
     await _injectChannels();
   }
 
