@@ -277,25 +277,6 @@ window.$name = window.$name || {
   Future<void> setOnConsoleMessage(
     void Function(JavaScriptConsoleMessage consoleMessage) onConsoleMessage,
   ) async {}
-
-  @override
-  Future<void> setOnJavaScriptAlertDialog(
-    Future<void> Function(JavaScriptAlertDialogRequest request)
-        onJavaScriptAlertDialog,
-  ) async {}
-
-  @override
-  Future<void> setOnJavaScriptConfirmDialog(
-    Future<bool> Function(JavaScriptConfirmDialogRequest request)
-        onJavaScriptConfirmDialog,
-  ) async {}
-
-  @override
-  Future<void> setOnJavaScriptPromptDialog(
-    Future<String> Function(JavaScriptPromptDialogRequest request)
-        onJavaScriptPromptDialog,
-  ) async {}
-
   @override
   Future<void> setOverScrollMode(WebViewOverScrollMode mode) async {}
 }
