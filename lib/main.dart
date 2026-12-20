@@ -9,6 +9,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
 
 import 'core_bridge.dart';
 import 'web_fetch_host.dart';
@@ -45,6 +47,13 @@ import 'boot_video.dart';
 
 Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
+
+
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  }
+
   // 全局网络覆盖（DNS 设置的生效点）：Dart 侧所有 HttpClient 派生流量
   // 按 NetworkConfigService 的全局档案解析域名。默认档案（系统 DNS）
   // 直通裸客户端，行为与以前一致；用户配了 DNS/Hosts/SNI 后才走
